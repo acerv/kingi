@@ -122,8 +122,10 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
         .constraints([Constraint::Length(24), Constraint::Min(0)])
         .split(area);
 
-    app.sidebar_state
-        .select(sidebar_row_for_mailbox(&app.config.accounts, app.current_mb));
+    app.sidebar_state.select(sidebar_row_for_mailbox(
+        &app.config.accounts,
+        app.current_mb,
+    ));
     let unread_filters: Vec<bool> = app.threads.iter().map(|tv| tv.is_unread_only()).collect();
     let flagged_filters: Vec<bool> = app.threads.iter().map(|tv| tv.is_flagged_only()).collect();
     draw_sidebar(

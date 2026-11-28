@@ -225,8 +225,7 @@ impl App {
             Ok(None) => {
                 let is_manual = pending.is_manual;
                 let mut total_failed = 0;
-                let mut new_per_mailbox: Vec<Vec<Email>> =
-                    Vec::with_capacity(self.maildirs.len());
+                let mut new_per_mailbox: Vec<Vec<Email>> = Vec::with_capacity(self.maildirs.len());
                 for maildir in &mut self.maildirs {
                     let (failed, new_emails) = maildir.sync_new();
                     total_failed += failed;
@@ -885,11 +884,10 @@ impl App {
 
         if let Some(trash_idx) = trash_idx {
             // Find which mailbox in this account owns this email and move it to trash.
-            if let Some(src_idx) = self
-                .maildirs
-                .iter()
-                .enumerate()
-                .position(|(i, md)| self.mb_accounts[i] == acct_idx && md.find_by_id(&id).is_some())
+            if let Some(src_idx) =
+                self.maildirs.iter().enumerate().position(|(i, md)| {
+                    self.mb_accounts[i] == acct_idx && md.find_by_id(&id).is_some()
+                })
                 && src_idx != trash_idx
             {
                 self.move_email_by_id(&id, src_idx, trash_idx);
@@ -963,11 +961,8 @@ impl App {
                 Ok((draft, attachments)) => {
                     let mut editor = Editor::new(&draft);
                     editor.attachments = attachments;
-                    self.tabs.push(Tab::Compose(
-                        Box::new(editor),
-                        ComposeKind::New,
-                        acct_idx,
-                    ));
+                    self.tabs
+                        .push(Tab::Compose(Box::new(editor), ComposeKind::New, acct_idx));
                     self.current_tab = self.tabs.len();
                 }
                 Err(e) => self.status_error = Some(format!("{e:#?}")),
@@ -1210,10 +1205,9 @@ impl App {
     fn move_targets(&self) -> impl Iterator<Item = (usize, &Mailbox)> {
         let current = self.current_mb;
         let acct_idx = self.current_account_idx();
-        self.mailboxes
-            .iter()
-            .enumerate()
-            .filter(move |(i, mb)| self.mb_accounts[*i] == acct_idx && *i != current && !mb.is_drafts())
+        self.mailboxes.iter().enumerate().filter(move |(i, mb)| {
+            self.mb_accounts[*i] == acct_idx && *i != current && !mb.is_drafts()
+        })
     }
 
     fn activate_move_mode(&mut self, thread: bool) {

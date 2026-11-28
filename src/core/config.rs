@@ -159,18 +159,13 @@ impl Config {
         }
 
         let cfg_dir = config_dir();
-        std::fs::create_dir_all(&cfg_dir).with_context(|| {
-            format!(
-                "cannot create config directory: {}",
-                cfg_dir.display()
-            )
-        })?;
+        std::fs::create_dir_all(&cfg_dir)
+            .with_context(|| format!("cannot create config directory: {}", cfg_dir.display()))?;
 
         let global_cfg = cfg_dir.join("config.toml");
         if !global_cfg.exists() {
-            std::fs::write(&global_cfg, DEFAULT_GLOBAL_CONFIG).with_context(|| {
-                format!("cannot write config file: {}", global_cfg.display())
-            })?;
+            std::fs::write(&global_cfg, DEFAULT_GLOBAL_CONFIG)
+                .with_context(|| format!("cannot write config file: {}", global_cfg.display()))?;
         }
 
         let acct_dir = cfg_dir.join("accounts").join(account);
@@ -187,9 +182,8 @@ impl Config {
         }
 
         let acct_cfg = acct_dir.join("config.toml");
-        std::fs::write(&acct_cfg, DEFAULT_ACCOUNT_CONFIG).with_context(|| {
-            format!("cannot write account config: {}", acct_cfg.display())
-        })?;
+        std::fs::write(&acct_cfg, DEFAULT_ACCOUNT_CONFIG)
+            .with_context(|| format!("cannot write account config: {}", acct_cfg.display()))?;
 
         Ok(acct_cfg)
     }
@@ -213,10 +207,7 @@ impl Config {
 
         let accounts_dir = cfg_dir.join("accounts");
         let entries = std::fs::read_dir(&accounts_dir).with_context(|| {
-            format!(
-                "cannot read accounts directory: {}",
-                accounts_dir.display()
-            )
+            format!("cannot read accounts directory: {}", accounts_dir.display())
         })?;
 
         let mut dirs: Vec<(String, PathBuf)> = entries
@@ -228,9 +219,8 @@ impl Config {
 
         for (name, dir) in dirs {
             let account_path = dir.join("config.toml");
-            let text = std::fs::read_to_string(&account_path).with_context(|| {
-                format!("cannot read account file: {}", account_path.display())
-            })?;
+            let text = std::fs::read_to_string(&account_path)
+                .with_context(|| format!("cannot read account file: {}", account_path.display()))?;
             let parsed: AccountFile = toml::from_str(&text).with_context(|| {
                 format!("cannot parse account file: {}", account_path.display())
             })?;
@@ -450,10 +440,7 @@ password = "secret"
             assert_eq!(sync.command, "mbsync -a");
             assert_eq!(sync.interval, 300);
             assert_eq!(sync.timeout, Some(45));
-            assert_eq!(
-                sync.timeout_duration(),
-                std::time::Duration::from_secs(45)
-            );
+            assert_eq!(sync.timeout_duration(), std::time::Duration::from_secs(45));
         });
     }
 
@@ -464,10 +451,7 @@ password = "secret"
             interval: 300,
             timeout: None,
         };
-        assert_eq!(
-            sync.timeout_duration(),
-            std::time::Duration::from_secs(60)
-        );
+        assert_eq!(sync.timeout_duration(), std::time::Duration::from_secs(60));
     }
 
     #[test]
@@ -633,8 +617,9 @@ password = "pass"
         let _lock = ENV_LOCK.lock().unwrap();
         let dir = temp_dir();
         let kingi_dir = dir.join("kingi");
-        let toml =
-            format!("{VALID_ACCOUNT_TOML}\n[[mailbox]]\nlabel = \"Trash\"\npath = \"/mail/trash\"\n");
+        let toml = format!(
+            "{VALID_ACCOUNT_TOML}\n[[mailbox]]\nlabel = \"Trash\"\npath = \"/mail/trash\"\n"
+        );
         write_account(&kingi_dir, "work", &toml);
         with_xdg(&dir, || {
             let config = Config::load().unwrap();
@@ -763,20 +748,15 @@ password = "pass"
             let acct_cfg = Config::init("default").unwrap();
             assert_eq!(
                 acct_cfg,
-                kingi_dir.join("accounts").join("default").join("config.toml")
+                kingi_dir
+                    .join("accounts")
+                    .join("default")
+                    .join("config.toml")
             );
             assert!(kingi_dir.join("config.toml").exists());
             assert!(acct_cfg.exists());
-            assert!(
-                kingi_dir
-                    .join("accounts/default/drafts/cur")
-                    .is_dir()
-            );
-            assert!(
-                kingi_dir
-                    .join("accounts/default/trash/cur")
-                    .is_dir()
-            );
+            assert!(kingi_dir.join("accounts/default/drafts/cur").is_dir());
+            assert!(kingi_dir.join("accounts/default/trash/cur").is_dir());
 
             let loaded = Config::load().unwrap();
             assert_eq!(loaded.accounts.len(), 1);

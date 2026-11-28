@@ -131,8 +131,12 @@ pub trait EmailCompose {
     /// - Subject: prefixed with "Re:" unless already present
     /// - In-Reply-To: referencing this message
     /// - Body: optionally quoted with ">" prefix
-    fn reply_draft(&self, quote: bool, own_address: &str, signature: Option<&str>)
-    -> Result<String>;
+    fn reply_draft(
+        &self,
+        quote: bool,
+        own_address: &str,
+        signature: Option<&str>,
+    ) -> Result<String>;
 
     /// Generate a reply draft pre-filled with a template body.
     fn quick_reply_draft(
@@ -420,7 +424,9 @@ mod tests {
         assert_eq!(draft.cc.len(), 1);
         assert_eq!(draft.cc[0].name(), "Bob, Jr.");
 
-        let msg = draft.build_message("Surname, Me <me@x.com>", false).unwrap();
+        let msg = draft
+            .build_message("Surname, Me <me@x.com>", false)
+            .unwrap();
         let rfc = String::from_utf8(msg.formatted()).unwrap();
         let parsed = mail_parser::MessageParser::default()
             .parse(rfc.as_bytes())

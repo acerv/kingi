@@ -520,7 +520,10 @@ mod tests {
         // Stable: same content in another file yields the same ID.
         let path2 = dir.join("cur").join("msg2:2,S");
         write_file(&path2, content);
-        assert_eq!(Email::from_file(&path2).unwrap().message_id, email.message_id);
+        assert_eq!(
+            Email::from_file(&path2).unwrap().message_id,
+            email.message_id
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
