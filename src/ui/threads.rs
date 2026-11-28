@@ -73,17 +73,13 @@ impl ThreadsView {
         compute_max_versions(&self.threads.borrow(), &mut max_versions);
         let mut max_descendants = std::collections::HashMap::new();
         compute_max_descendant_versions(&self.threads.borrow(), &mut max_descendants);
-        flatten_recursive(
-            &self.threads.borrow(),
-            0,
-            &mut self.rows,
-            self.markers,
-            &mut self.markers_cache.borrow_mut(),
-            None,
-            false,
-            &max_versions,
-            &max_descendants,
-        );
+        let mut ctx = FlattenCtx {
+            markers: self.markers,
+            cache: &mut self.markers_cache.borrow_mut(),
+            max_versions: &max_versions,
+            max_descendants: &max_descendants,
+        };
+        ctx.flatten(&self.threads.borrow(), 0, &mut self.rows, None, false);
     }
 
     /// Build the view from a shared `ThreadList`.
@@ -349,9 +345,7 @@ fn build_row_item(row: &Row, subject_w: usize) -> ListItem<'static> {
         text_style = text_style.fg(Color::Green).add_modifier(Modifier::BOLD);
     } else if e.has_mark(Flag::Flagged) {
         text_style = text_style.fg(Color::Red);
-    } else if row.superseded {
-        text_style = text_style.fg(Color::Rgb(86, 95, 137));
-    } else if row.status == crate::ui::markers::PatchStatus::Merged {
+    } else if row.superseded || row.status == crate::ui::markers::PatchStatus::Merged {
         text_style = text_style.fg(Color::Rgb(86, 95, 137));
     } else if row.status == crate::ui::markers::PatchStatus::Reviewed {
         text_style = text_style.fg(Color::Yellow);
@@ -453,17 +447,16 @@ pub(crate) fn version_of(subject: &str) -> (u32, String) {
         let Some(close) = inner.find(']') else {
             break;
         };
-        if !found {
-            if let Some(v) = inner[..close]
+        if !found
+            && let Some(v) = inner[..close]
                 .split(|c: char| c.is_whitespace() || c == ',')
                 .find_map(|t| {
                     let digits = t.strip_prefix('v').or_else(|| t.strip_prefix('V'))?;
                     digits.parse::<u32>().ok()
                 })
-            {
-                version = v;
-                found = true;
-            }
+        {
+            version = v;
+            found = true;
         }
         rest = inner[close + 1..].trim_start();
     }
@@ -487,12 +480,12 @@ fn is_patch_submission(subject: &str) -> bool {
     if s.starts_with("re:") {
         return false;
     }
-    if s.starts_with('[') {
-        if let Some(close) = s.find(']') {
-            let after = s[close + 1..].trim_start();
-            if after.starts_with("re:") {
-                return false;
-            }
+    if s.starts_with('[')
+        && let Some(close) = s.find(']')
+    {
+        let after = s[close + 1..].trim_start();
+        if after.starts_with("re:") {
+            return false;
         }
     }
     true
@@ -564,62 +557,64 @@ fn compute_thread_status(
     current_status
 }
 
-fn flatten_recursive(
-    threads: &[Rc<EmailThread>],
-    depth: usize,
-    out: &mut Vec<Row>,
+/// State shared by every level of the thread-flattening recursion.
+struct FlattenCtx<'a> {
     markers: bool,
-    cache: &mut crate::ui::markers::MarkersCache,
-    inherited_status: Option<crate::ui::markers::PatchStatus>,
-    inherited_superseded: bool,
-    max_versions: &std::collections::HashMap<String, u32>,
-    max_descendants: &std::collections::HashMap<String, u32>,
-) {
-    for thread in threads {
-        let is_patch = is_patch_submission(&thread.parent.subject);
+    cache: &'a mut crate::ui::markers::MarkersCache,
+    max_versions: &'a std::collections::HashMap<String, u32>,
+    max_descendants: &'a std::collections::HashMap<String, u32>,
+}
 
-        let mut status = if is_patch {
-            crate::ui::markers::PatchStatus::Normal
-        } else {
-            inherited_status.unwrap_or(crate::ui::markers::PatchStatus::Normal)
-        };
+impl FlattenCtx<'_> {
+    fn flatten(
+        &mut self,
+        threads: &[Rc<EmailThread>],
+        depth: usize,
+        out: &mut Vec<Row>,
+        inherited_status: Option<crate::ui::markers::PatchStatus>,
+        inherited_superseded: bool,
+    ) {
+        for thread in threads {
+            let is_patch = is_patch_submission(&thread.parent.subject);
 
-        if markers && (is_patch || inherited_status.is_none()) {
-            status = compute_thread_status(thread, cache);
+            let mut status = if is_patch {
+                crate::ui::markers::PatchStatus::Normal
+            } else {
+                inherited_status.unwrap_or(crate::ui::markers::PatchStatus::Normal)
+            };
+
+            if self.markers && (is_patch || inherited_status.is_none()) {
+                status = compute_thread_status(thread, self.cache);
+            }
+
+            let (ver, key) = version_of(&thread.parent.subject);
+            let superseded_by_key = self
+                .max_versions
+                .get(&key)
+                .map(|&m| ver < m)
+                .unwrap_or(false);
+            let superseded_by_descendant = self
+                .max_descendants
+                .get(&thread.parent.message_id)
+                .map(|&m| ver > 0 && ver < m)
+                .unwrap_or(false);
+
+            let inherited_sup = if is_patch {
+                false
+            } else {
+                inherited_superseded
+            };
+            let superseded = inherited_sup || superseded_by_key || superseded_by_descendant;
+
+            out.push(Row {
+                depth,
+                thread: thread.clone(),
+                status,
+                superseded,
+            });
+            let replies = thread.replies.borrow();
+            self.flatten(&replies, depth + 1, out, Some(status), superseded);
         }
-
-        let (ver, key) = version_of(&thread.parent.subject);
-        let superseded_by_key = max_versions.get(&key).map(|&m| ver < m).unwrap_or(false);
-        let superseded_by_descendant = max_descendants
-            .get(&thread.parent.message_id)
-            .map(|&m| ver > 0 && ver < m)
-            .unwrap_or(false);
-
-        let inherited_sup = if is_patch {
-            false
-        } else {
-            inherited_superseded
-        };
-        let superseded = inherited_sup || superseded_by_key || superseded_by_descendant;
-
-        out.push(Row {
-            depth,
-            thread: thread.clone(),
-            status,
-            superseded,
-        });
-        let replies = thread.replies.borrow();
-        flatten_recursive(
-            &replies,
-            depth + 1,
-            out,
-            markers,
-            cache,
-            Some(status),
-            superseded,
-            max_versions,
-            max_descendants,
-        );
     }
 }
 

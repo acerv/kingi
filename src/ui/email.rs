@@ -562,7 +562,7 @@ impl EmailView {
 mod tests {
     use super::*;
     use crate::core::thread::Email;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_ID: AtomicU64 = AtomicU64::new(0);
@@ -574,7 +574,7 @@ mod tests {
         dir
     }
 
-    fn write_email(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
+    fn write_email(dir: &Path, name: &str, content: &str) -> PathBuf {
         let path = dir.join("new").join(name);
         std::fs::write(&path, content).unwrap();
         path
@@ -586,7 +586,7 @@ mod tests {
         )
     }
 
-    fn make_view(dir: &PathBuf, content: &str) -> EmailView {
+    fn make_view(dir: &Path, content: &str) -> EmailView {
         let path = write_email(dir, "msg", content);
         let email = Email::from_file(&path).unwrap();
         EmailView::new(&email, "gpg", &mut || {}, &mut || {}).unwrap()

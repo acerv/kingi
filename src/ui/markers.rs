@@ -44,19 +44,19 @@ impl MarkersCache {
 
         if let Ok(content) = fs::read_to_string(&path) {
             let mut lines = content.lines();
-            if let Some(first_line) = lines.next() {
-                if first_line == current_hash {
-                    cache_valid = true;
-                    for line in lines {
-                        let parts: Vec<&str> = line.splitn(2, ' ').collect();
-                        if parts.len() == 2 {
-                            let status = match parts[1] {
-                                "M" => PatchStatus::Merged,
-                                "R" => PatchStatus::Reviewed,
-                                _ => PatchStatus::Normal,
-                            };
-                            cache.insert(parts[0].to_string(), status);
-                        }
+            if let Some(first_line) = lines.next()
+                && first_line == current_hash
+            {
+                cache_valid = true;
+                for line in lines {
+                    let parts: Vec<&str> = line.splitn(2, ' ').collect();
+                    if parts.len() == 2 {
+                        let status = match parts[1] {
+                            "M" => PatchStatus::Merged,
+                            "R" => PatchStatus::Reviewed,
+                            _ => PatchStatus::Normal,
+                        };
+                        cache.insert(parts[0].to_string(), status);
                     }
                 }
             }

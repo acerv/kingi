@@ -297,6 +297,7 @@ fn home_dir() -> PathBuf {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -329,7 +330,7 @@ username = "user@example.com"
 password = "secret"
 "#;
 
-    fn write_account(kingi_dir: &PathBuf, name: &str, toml: &str) -> PathBuf {
+    fn write_account(kingi_dir: &Path, name: &str, toml: &str) -> PathBuf {
         let acct_dir = kingi_dir.join("accounts").join(name);
         fs::create_dir_all(&acct_dir).unwrap();
         fs::write(acct_dir.join("config.toml"), toml).unwrap();
