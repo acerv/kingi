@@ -10,14 +10,11 @@ use crate::ui::editor::Editor;
 use crate::ui::email::EmailView;
 use crate::ui::help::{HelpAction, HelpView};
 use crate::ui::send::{SendAction, send_message};
+use crate::ui::terminal;
 use crate::ui::threads::ThreadsView;
 use crate::ui::utils;
 use arboard::Clipboard;
-use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
-    execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::CrosstermBackend, widgets::ListState};
 use std::io;
 use std::sync::mpsc;
@@ -107,10 +104,8 @@ impl App {
         let mut address_books = Vec::new();
         let clipboard = Clipboard::new().ok();
 
-        enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
-        let backend = CrosstermBackend::new(stdout);
+        terminal::enter_terminal()?;
+        let backend = CrosstermBackend::new(io::stdout());
         let mut terminal = Terminal::new(backend)?;
 
         let custom_markers = config.merged_markers();
@@ -215,11 +210,8 @@ impl App {
             }
         }
 
-        if let Some(mut terminal) = self.terminal.take() {
-            disable_raw_mode()?;
-            execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-            terminal.show_cursor()?;
-        }
+        self.terminal = None;
+        terminal::restore_terminal();
 
         Ok(())
     }
@@ -1001,13 +993,9 @@ impl App {
 
         // Suspend / restore the TUI around GPG calls so that pinentry-curses
         // (or any other terminal-based pinentry) can access the terminal.
-        let mut before_gpg = || {
-            let _ = disable_raw_mode();
-            let _ = execute!(io::stdout(), LeaveAlternateScreen);
-        };
+        let mut before_gpg = terminal::restore_terminal;
         let mut after_gpg = || {
-            let _ = enable_raw_mode();
-            let _ = execute!(io::stdout(), EnterAlternateScreen);
+            let _ = terminal::enter_terminal();
         };
 
         let gpg_binary = self.config.gpg_binary().to_string();

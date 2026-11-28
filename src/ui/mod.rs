@@ -9,5 +9,6 @@ pub mod email;
 pub mod help;
 pub mod markers;
 pub mod send;
+pub mod terminal;
 pub mod threads;
 pub mod utils;

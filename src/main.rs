@@ -38,6 +38,10 @@ fn main() -> anyhow::Result<()> {
     match parse_args(std::env::args().skip(1))? {
         CliAction::Run => {
             let config = Config::load()?;
+            ui::terminal::install_panic_hook();
+            // Restores the terminal on every exit path, including errors
+            // from App::new/run, before main prints the error.
+            let _guard = ui::terminal::TerminalGuard;
             App::new(config)?.run()
         }
         CliAction::Init(account) => {
