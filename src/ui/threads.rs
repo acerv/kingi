@@ -14,6 +14,36 @@ use std::rc::Rc;
 const MAX_SEARCH_LEN: usize = 256;
 const REGEX_SIZE_LIMIT: usize = 1 << 16;
 
+/// Truncate `q` to at most `MAX_SEARCH_LEN` bytes without splitting a
+/// multi-byte UTF-8 character.
+fn truncate_query(q: &str) -> &str {
+    if q.len() <= MAX_SEARCH_LEN {
+        return q;
+    }
+    let mut end = MAX_SEARCH_LEN;
+    while !q.is_char_boundary(end) {
+        end -= 1;
+    }
+    &q[..end]
+}
+
+/// Build a case-insensitive search regex, falling back to a literal match
+/// when the query is not a valid (or too large) regex.
+fn compile_search(q: &str) -> (String, Regex) {
+    let q = truncate_query(q);
+    let re = RegexBuilder::new(q)
+        .case_insensitive(true)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .unwrap_or_else(|_| {
+            RegexBuilder::new(&regex::escape(q))
+                .case_insensitive(true)
+                .build()
+                .expect("escaped literal is always a valid regex")
+        });
+    (q.to_string(), re)
+}
+
 struct Row {
     depth: usize,
     thread: Rc<EmailThread>,
@@ -226,24 +256,7 @@ impl ThreadsView {
 
     /// Set or clear the subject search filter and refresh.
     pub fn set_search(&mut self, query: Option<&str>) {
-        self.search = query.map(|q| {
-            let q = if q.len() > MAX_SEARCH_LEN {
-                &q[..MAX_SEARCH_LEN]
-            } else {
-                q
-            };
-            let re = RegexBuilder::new(q)
-                .case_insensitive(true)
-                .size_limit(REGEX_SIZE_LIMIT)
-                .build()
-                .unwrap_or_else(|_| {
-                    RegexBuilder::new(&regex::escape(q))
-                        .case_insensitive(true)
-                        .build()
-                        .unwrap()
-                });
-            (q.to_string(), re)
-        });
+        self.search = query.map(compile_search);
         self.invalidate();
         if query.is_some() {
             if !self.rows.is_empty() {
@@ -263,24 +276,7 @@ impl ThreadsView {
 
     /// Set or clear the sender search filter and refresh.
     pub fn set_sender_search(&mut self, query: Option<&str>) {
-        self.sender_search = query.map(|q| {
-            let q = if q.len() > MAX_SEARCH_LEN {
-                &q[..MAX_SEARCH_LEN]
-            } else {
-                q
-            };
-            let re = RegexBuilder::new(q)
-                .case_insensitive(true)
-                .size_limit(REGEX_SIZE_LIMIT)
-                .build()
-                .unwrap_or_else(|_| {
-                    RegexBuilder::new(&regex::escape(q))
-                        .case_insensitive(true)
-                        .build()
-                        .unwrap()
-                });
-            (q.to_string(), re)
-        });
+        self.sender_search = query.map(compile_search);
         self.invalidate();
         if query.is_some() {
             if !self.rows.is_empty() {
@@ -1154,6 +1150,29 @@ mod tests {
         assert_eq!(view.search(), Some("test"));
         view.set_search(None);
         assert!(view.search().is_none());
+    }
+
+    #[test]
+    fn truncate_query_respects_char_boundaries() {
+        assert_eq!(truncate_query("short"), "short");
+        // 'a' + 128 * 'é' (2 bytes each) = 257 bytes; byte 256 is mid-char.
+        let q = format!("a{}", "é".repeat(128));
+        let t = truncate_query(&q);
+        assert!(t.len() <= MAX_SEARCH_LEN);
+        assert_eq!(t, format!("a{}", "é".repeat(127)));
+        // 4-byte chars: 65 * 4 = 260 bytes, must cut back to 256.
+        let q = "🦀".repeat(65);
+        assert_eq!(truncate_query(&q), "🦀".repeat(64));
+    }
+
+    #[test]
+    fn long_multibyte_search_does_not_panic() {
+        let mut view = ThreadsView::new(tlist(vec![thread("a", "Élodie", "Café", false)]));
+        let q = format!("a{}", "é".repeat(128));
+        view.set_search(Some(&q));
+        assert!(view.search().unwrap().len() <= MAX_SEARCH_LEN);
+        view.set_sender_search(Some(&q));
+        assert!(view.rows.is_empty());
     }
 
     #[test]
