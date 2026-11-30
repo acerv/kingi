@@ -60,6 +60,19 @@ const NERD_ICONS: Icons = Icons {
 /// Whether Nerd Font icons are enabled; set once at startup.
 static NERD_FONTS: AtomicBool = AtomicBool::new(false);
 
+/// Whether links are emitted as OSC 8 hyperlinks; set once at startup.
+static HYPERLINKS: AtomicBool = AtomicBool::new(true);
+
+/// Enable or disable OSC 8 hyperlinks.
+pub fn set_hyperlinks(enabled: bool) {
+    HYPERLINKS.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether links are emitted as OSC 8 hyperlinks.
+pub fn hyperlinks() -> bool {
+    HYPERLINKS.load(Ordering::Relaxed)
+}
+
 /// Select the icon set returned by `icons()`.
 pub fn set_nerd_fonts(enabled: bool) {
     NERD_FONTS.store(enabled, Ordering::Relaxed);

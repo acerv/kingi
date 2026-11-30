@@ -58,7 +58,7 @@ pub struct Status {
     pub merged_markers: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
 pub struct Ui {
     /// Capture the mouse for clicks and wheel scrolling. Off by default,
     /// since capturing disables the terminal's own text selection.
@@ -70,6 +70,14 @@ pub struct Ui {
     /// Use Nerd Font glyphs instead of plain Unicode symbols.
     #[serde(default)]
     pub nerd_fonts: bool,
+    /// Make links in email bodies clickable with OSC 8 escape sequences.
+    /// On by default; terminals without support show plain text.
+    #[serde(default = "default_true")]
+    pub hyperlinks: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,6 +154,7 @@ const DEFAULT_GLOBAL_CONFIG: &str = "\
 # mouse      = false
 # preview    = false
 # nerd_fonts = false
+# hyperlinks = true
 ";
 
 const DEFAULT_ACCOUNT_CONFIG: &str = "\
@@ -272,6 +281,11 @@ impl Config {
     /// Return whether mouse support is enabled.
     pub fn mouse_enabled(&self) -> bool {
         self.ui.as_ref().is_some_and(|u| u.mouse)
+    }
+
+    /// Return whether links are emitted as OSC 8 hyperlinks (default on).
+    pub fn hyperlinks_enabled(&self) -> bool {
+        self.ui.as_ref().is_none_or(|u| u.hyperlinks)
     }
 
     /// Return whether Nerd Font icons are enabled.
@@ -595,6 +609,16 @@ password = "pass"
         assert!(!cfg.mouse_enabled());
         let cfg: Config = toml::from_str("[ui]").unwrap();
         assert!(!cfg.mouse_enabled());
+    }
+
+    #[test]
+    fn hyperlinks_enabled_by_default() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(cfg.hyperlinks_enabled());
+        let cfg: Config = toml::from_str("[ui]\nmouse = true").unwrap();
+        assert!(cfg.hyperlinks_enabled());
+        let cfg: Config = toml::from_str("[ui]\nhyperlinks = false").unwrap();
+        assert!(!cfg.hyperlinks_enabled());
     }
 
     #[test]

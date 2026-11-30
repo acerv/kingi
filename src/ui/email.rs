@@ -264,6 +264,16 @@ impl EmailView {
 /// The area is split into a header block (From/To/Cc/Date) and a scrollable
 /// body block below it.
 pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut EmailView) {
+    draw_with(frame, area, view, crate::ui::utils::hyperlinks());
+}
+
+/// `draw` with an explicit choice of OSC 8 hyperlinks for the body.
+fn draw_with(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    view: &mut EmailView,
+    hyperlinks: bool,
+) {
     const LABEL: usize = 6;
     // Long recipient lists are truncated so the body stays visible.
     const MAX_SUBJECT_LINES: usize = 2;
@@ -344,7 +354,9 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
     view.scroll = view.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
 
     frame.render_widget(body.scroll((view.scroll, 0)), body_area);
-    apply_hyperlinks(frame.buffer_mut(), body_area, &view.urls);
+    if hyperlinks {
+        apply_hyperlinks(frame.buffer_mut(), body_area, &view.urls);
+    }
     crate::ui::utils::render_scrollbar(
         frame,
         chunks[1],
@@ -1501,6 +1513,27 @@ mod tests {
                 .starts_with(&format!("\x1b]8;;{url}\x1b\\https://"))
         );
         assert_eq!(links[0].1, 37);
+    }
+
+    #[test]
+    fn draw_with_hyperlinks_disabled_keeps_plain_underlined_text() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let dir = temp_dir();
+        let url = "https://lore.kernel.org/ltp/abc";
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", url));
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let buf = terminal
+            .draw(|frame| draw_with(frame, frame.area(), &mut view, false))
+            .unwrap()
+            .buffer
+            .clone();
+        assert!(hyperlink_cells(&buf).is_empty());
+        let underlined = buf
+            .content()
+            .iter()
+            .filter(|c| c.modifier.contains(Modifier::UNDERLINED))
+            .count();
+        assert_eq!(underlined, url.len());
     }
 
     #[test]

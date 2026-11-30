@@ -123,6 +123,18 @@ the global `config.toml`:
 nerd_fonts = true
 ```
 
+### Hyperlinks
+
+Links in email bodies are underlined and emitted as OSC 8 hyperlinks, so
+they can be opened with a click (often `Ctrl`+click) even when wrapped.
+Terminals without OSC 8 support should show plain text; if yours prints
+stray characters instead, disable them in the global `config.toml`:
+
+```toml
+[ui]
+hyperlinks = false
+```
+
 ### Mouse
 
 Mouse support is off by default, because capturing the mouse disables the
