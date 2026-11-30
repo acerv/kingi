@@ -205,12 +205,10 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
     // for both the sidebar and the thread list title.
     let unread: Vec<usize> = app.maildirs.iter().map(Maildir::unread_count).collect();
     let items = sidebar_items(&app.config.accounts, &unread, &app.threads);
+    app.sidebar_width = app.sidebar_width.max(sidebar_width(&items));
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(sidebar_width(&items)),
-            Constraint::Min(0),
-        ])
+        .constraints([Constraint::Length(app.sidebar_width), Constraint::Min(0)])
         .split(area);
     let (list_area, preview_area) = if app.show_preview {
         let split =

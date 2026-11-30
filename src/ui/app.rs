@@ -139,6 +139,9 @@ pub struct App {
     pub(super) mailboxes: Vec<Mailbox>,
     pub(super) mb_accounts: Vec<usize>,
     pub(super) sidebar_state: ListState,
+    /// Widest sidebar so far: the sidebar only grows, so it does not shift
+    /// as unread counts gain or lose digits.
+    pub(super) sidebar_width: u16,
     pub(super) maildirs: Vec<Maildir>,
     pub(super) threads: Vec<ThreadsView>,
     /// Open tabs. Tab 0 is always the "Kingi" main view; tabs start at index 1.
@@ -226,6 +229,7 @@ impl App {
 
         Ok(Self {
             sidebar_state,
+            sidebar_width: 0,
             config,
             mailboxes,
             mb_accounts,
@@ -2060,6 +2064,7 @@ mod tests {
 
         App {
             sidebar_state,
+            sidebar_width: 0,
             config: cfg,
             mailboxes,
             mb_accounts,
@@ -3718,5 +3723,26 @@ mod tests {
         let mut app = make_app(vec![mb("Inbox", "/inbox")]);
         assert!(!app.request_quit());
         assert!(!app.quit_requested);
+    }
+
+    // ── sidebar width ────────────────────────────────────────────────────────
+
+    #[test]
+    fn sidebar_width_never_shrinks() {
+        let label = "A-rather-long-mailbox";
+        let mut app = make_app(vec![mb(label, "/inbox")]);
+        render_screen(&mut app, 100, 10);
+        let initial = app.sidebar_width;
+        assert!(initial as usize > label.len());
+        // The unread filter marker widens the entry...
+        app.threads[0].toggle_unread();
+        render_screen(&mut app, 100, 10);
+        let widened = app.sidebar_width;
+        assert!(widened > initial);
+        // ...and the sidebar keeps its width once the marker goes away.
+        app.threads[0].toggle_unread();
+        render_screen(&mut app, 100, 10);
+        assert_eq!(app.sidebar_width, widened);
+        assert_eq!(app.hit.sidebar.width, widened - 1);
     }
 }
