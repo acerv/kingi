@@ -247,6 +247,7 @@ impl HelpView {
             ("D", "Delete email"),
             ("Enter", "Open email"),
             ("p", "Toggle preview pane"),
+            ("Tab", "Focus list / preview (j/k/g/G scroll it)"),
             ("Ctrl+E/Ctrl+Y", "Scroll preview down / up"),
             ("v", "Toggle read / unread"),
             ("Ctrl+f", "Toggle flagged"),

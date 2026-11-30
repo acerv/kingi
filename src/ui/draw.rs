@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andrea Cervesato <andrea.cervesato@suse.com>
-use super::app::{App, MoveMode, SearchMode, SendMode, Tab, filter_labels};
+use super::app::{App, MoveMode, Pane, SearchMode, SendMode, Tab, filter_labels};
 use crate::core::config;
 use crate::core::maildir::{Maildir, SortOrder};
 use crate::ui::utils;
@@ -239,7 +239,7 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
         .map_or("", |m| m.label.as_str());
     let mut list_block = pane_block(
         thread_list_title(label, unread.get(app.current_mb).copied().unwrap_or(0)),
-        true,
+        app.focus == Pane::List,
     );
     if let Some((pos, total)) = app.threads.get(app.current_mb).and_then(|tv| tv.position()) {
         list_block = list_block.title_top(
@@ -266,7 +266,7 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
 /// Draw the preview of the selected email below the thread list.
 fn draw_preview(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
     app.refresh_preview();
-    let block = pane_block(Line::from(" Preview "), false);
+    let block = pane_block(Line::from(" Preview "), app.focus == Pane::Preview);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     match &mut app.preview {

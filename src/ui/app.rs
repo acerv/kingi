@@ -79,6 +79,17 @@ pub(super) struct HitAreas {
     pub(super) content: Rect,
 }
 
+/// Pane of the main view receiving navigation keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Pane {
+    #[default]
+    List,
+    Preview,
+}
+
+/// Rows scrolled by Ctrl+D / Ctrl+U in the preview pane.
+const PREVIEW_PAGE: u16 = 15;
+
 /// Number of rows moved per mouse wheel step.
 const WHEEL_STEP: usize = 3;
 
@@ -137,6 +148,7 @@ pub struct App {
     pub(super) toast: Option<Toast>,
     pub(super) hit: HitAreas,
     pub(super) show_preview: bool,
+    pub(super) focus: Pane,
     /// Preview of the selected email, keyed by Message-ID. `None` inside
     /// when the email could not be loaded, so it is not retried each frame.
     pub(super) preview: Option<(String, Option<Box<EmailView>>)>,
@@ -221,6 +233,7 @@ impl App {
             toast: None,
             hit: HitAreas::default(),
             show_preview,
+            focus: Pane::List,
             preview: None,
             terminal: Some(terminal),
             address_books,
@@ -297,17 +310,53 @@ impl App {
         self.show_preview = !self.show_preview;
         if !self.show_preview {
             self.preview = None;
+            self.focus = Pane::List;
+        }
+    }
+
+    /// The loaded preview, if any.
+    fn preview_view(&mut self) -> Option<&mut EmailView> {
+        match self.preview.as_mut() {
+            Some((_, Some(ev))) => Some(ev),
+            _ => None,
         }
     }
 
     fn scroll_preview(&mut self, down: bool, steps: u16) {
-        if let Some((_, Some(ev))) = self.preview.as_mut() {
+        if let Some(ev) = self.preview_view() {
             if down {
                 ev.scroll_down(steps);
             } else {
                 ev.scroll_up(steps);
             }
         }
+    }
+
+    /// Navigation keys scrolling the preview while it has focus. Returns
+    /// whether the key was handled.
+    fn handle_preview_key(&mut self, key: KeyEvent) -> bool {
+        match (key.modifiers, key.code) {
+            (_, KeyCode::Char('j') | KeyCode::Down) => self.scroll_preview(true, 1),
+            (_, KeyCode::Char('k') | KeyCode::Up) => self.scroll_preview(false, 1),
+            (KeyModifiers::CONTROL, KeyCode::Char('d')) | (_, KeyCode::PageDown) => {
+                self.scroll_preview(true, PREVIEW_PAGE)
+            }
+            (KeyModifiers::CONTROL, KeyCode::Char('u')) | (_, KeyCode::PageUp) => {
+                self.scroll_preview(false, PREVIEW_PAGE)
+            }
+            (_, KeyCode::Char('g')) => {
+                if let Some(ev) = self.preview_view() {
+                    ev.first_line();
+                }
+            }
+            (_, KeyCode::Char('G')) => {
+                if let Some(ev) = self.preview_view() {
+                    ev.last_line();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// How long to wait for input before redrawing: short while the spinner
@@ -497,6 +546,11 @@ impl App {
         if self.current_tab != 0 {
             return;
         }
+        if self.hit.preview.contains(pos) {
+            self.focus = Pane::Preview;
+        } else if self.hit.threads.contains(pos) {
+            self.focus = Pane::List;
+        }
         if self.hit.sidebar.contains(pos) {
             let row = self.sidebar_state.offset() + (pos.y - self.hit.sidebar.y) as usize;
             if let Some(mb) = draw::mailbox_for_sidebar_row(&self.config.accounts, row) {
@@ -564,7 +618,16 @@ impl App {
     }
 
     fn handle_main_key(&mut self, key: KeyEvent) -> bool {
+        if self.focus == Pane::Preview && self.handle_preview_key(key) {
+            return true;
+        }
         match (key.modifiers, key.code) {
+            (_, KeyCode::Tab) if self.show_preview => {
+                self.focus = match self.focus {
+                    Pane::List => Pane::Preview,
+                    Pane::Preview => Pane::List,
+                };
+            }
             (_, KeyCode::Char('Q')) => return false,
             (KeyModifiers::CONTROL, KeyCode::Char('s')) => self.trigger_sync(true),
             (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
@@ -1954,6 +2017,7 @@ mod tests {
             toast: None,
             hit: HitAreas::default(),
             show_preview: false,
+            focus: Pane::List,
             preview: None,
             terminal: None,
             address_books,
@@ -3431,5 +3495,82 @@ mod tests {
         let screen = render_screen(&mut app, 100, 30).join("\n");
         assert!(screen.contains("line 0"), "got:\n{screen}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── pane focus ───────────────────────────────────────────────────────────
+
+    /// Foreground of the cell at (`x`, `y`) after drawing the app.
+    fn cell_fg(app: &mut App, w: u16, h: u16, x: u16, y: u16) -> ratatui::style::Color {
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| draw::draw(frame, app)).unwrap();
+        terminal.backend().buffer()[(x, y)].fg
+    }
+
+    #[test]
+    fn tab_switches_focus_only_with_preview() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Pane::List);
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Pane::Preview);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Pane::List);
+        app.handle_key(key(KeyCode::Tab));
+        // Hiding the preview gives focus back to the list.
+        app.handle_key(key(KeyCode::Char('p')));
+        assert_eq!(app.focus, Pane::List);
+    }
+
+    #[test]
+    fn focused_preview_scrolls_instead_of_moving_selection() {
+        let dir = make_maildir_dir();
+        let body: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
+        write_email_with_body(&dir, "a", &body);
+        write_email_with_body(&dir, "b", &body);
+        let mut app = make_app_with_dirs(&[&dir]);
+        app.handle_key(key(KeyCode::Char('p')));
+        render_screen(&mut app, 100, 30);
+        let selected = app.threads[0].position();
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.threads[0].position(), selected);
+        let screen = render_screen(&mut app, 100, 30).join("\n");
+        assert!(!screen.contains("line 0"), "got:\n{screen}");
+        // Non-navigation keys still reach the main view.
+        app.handle_key(key(KeyCode::Char('V')));
+        assert!(app.threads[0].is_unread_only());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn focused_pane_title_is_highlighted() {
+        use ratatui::style::Color;
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.threads[0] = ThreadsView::new(make_threads(&["a"]));
+        app.show_preview = true;
+        render_screen(&mut app, 100, 30);
+        let list_y = app.hit.threads.y - 1;
+        let preview_y = app.hit.preview.y;
+        let x = app.hit.threads.x + 3;
+        assert_eq!(cell_fg(&mut app, 100, 30, x, list_y), Color::Cyan);
+        assert_eq!(cell_fg(&mut app, 100, 30, x, preview_y), Color::Gray);
+        app.focus = Pane::Preview;
+        assert_eq!(cell_fg(&mut app, 100, 30, x, list_y), Color::Gray);
+        assert_eq!(cell_fg(&mut app, 100, 30, x, preview_y), Color::Cyan);
+    }
+
+    #[test]
+    fn mouse_click_focuses_pane() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.show_preview = true;
+        render_screen(&mut app, 100, 30);
+        let p = app.hit.preview;
+        app.handle_mouse(click(p.x + 1, p.y + 2));
+        assert_eq!(app.focus, Pane::Preview);
+        let t = app.hit.threads;
+        app.handle_mouse(click(t.x + 1, t.y));
+        assert_eq!(app.focus, Pane::List);
     }
 }

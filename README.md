@@ -97,6 +97,9 @@ is appended to every draft.
 ### Preview pane
 
 Press `p` in the thread list to show the selected email below the list.
+`Tab` moves the focus (highlighted pane title) between the list and the
+preview; while the preview has focus, `j`/`k`, `Ctrl+D`/`Ctrl+U` and
+`g`/`G` scroll it.
 The preview never runs GPG (encrypted emails show a placeholder until
 opened with `Enter`) and does not mark emails as read. To show it at
 startup, add to the global `config.toml`:
@@ -179,6 +182,7 @@ available for retry.
 | `D`               | Delete email                             |
 | `Enter`           | Open email (in Drafts: reopen in editor) |
 | `p`               | Toggle preview pane                      |
+| `Tab`             | Focus thread list / preview              |
 | `Ctrl+E`/`Ctrl+Y` | Scroll preview down / up                 |
 | `v`               | Toggle read / unread                     |
 | `Ctrl+f`          | Toggle flagged                           |
