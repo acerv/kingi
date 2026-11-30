@@ -153,6 +153,8 @@ pub struct App {
     pending_sends: Vec<PendingSend>,
     /// Quit was requested while messages were still being sent.
     quit_requested: bool,
+    /// `Q` was pressed with unsaved drafts open; the next `Q` quits.
+    quit_confirm: bool,
     pub(super) search: SearchMode,
     pub(super) sender_search: SearchMode,
     pub(super) last_search: LastSearch,
@@ -242,6 +244,7 @@ impl App {
             sync_error: None,
             pending_sends: Vec::new(),
             quit_requested: false,
+            quit_confirm: false,
             search: SearchMode::Off,
             sender_search: SearchMode::Off,
             last_search: LastSearch::Subject,
@@ -383,10 +386,14 @@ impl App {
         true
     }
 
-    /// Handle a key press; returns `false` to quit. Any other key cancels a
+    /// Handle a key press; returns `false` to quit. Any key other than `Q`
+    /// resets the unsaved-drafts confirmation, and any other key cancels a
     /// quit deferred by pending sends, so work started meanwhile (such as a
     /// new draft) is not lost when the sends finish.
     fn on_key(&mut self, key: KeyEvent) -> bool {
+        if key.code != KeyCode::Char('Q') {
+            self.quit_confirm = false;
+        }
         if !self.handle_key(key) {
             return self.request_quit();
         }
@@ -395,6 +402,23 @@ impl App {
             self.notify("Quit cancelled");
         }
         true
+    }
+
+    /// Whether quitting may go ahead. With unsaved drafts open the first `Q`
+    /// only warns, and a second `Q` in a row confirms.
+    fn quit_confirmed(&mut self) -> bool {
+        let unsaved = self
+            .tabs
+            .iter()
+            .filter(|t| matches!(t, Tab::Compose(ed, _, _) if ed.is_modified()))
+            .count();
+        if unsaved == 0 || self.quit_confirm {
+            return true;
+        }
+        self.quit_confirm = true;
+        let s = if unsaved == 1 { "" } else { "s" };
+        self.notify(format!("{unsaved} unsaved draft{s}, press Q again to quit"));
+        false
     }
 
     /// Handle a quit request: quit right away (returns `false`) unless
@@ -711,7 +735,11 @@ impl App {
                     Pane::Preview => Pane::List,
                 };
             }
-            (_, KeyCode::Char('Q')) => return false,
+            (_, KeyCode::Char('Q')) => {
+                if self.quit_confirmed() {
+                    return false;
+                }
+            }
             (KeyModifiers::CONTROL, KeyCode::Char('s')) => self.trigger_sync(true),
             (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
                 if let Some(tv) = self.threads.get(self.current_mb) {
@@ -2091,6 +2119,7 @@ mod tests {
             sync_error: None,
             pending_sends: Vec::new(),
             quit_requested: false,
+            quit_confirm: false,
             search: SearchMode::Off,
             sender_search: SearchMode::Off,
             last_search: LastSearch::Subject,
@@ -3744,6 +3773,47 @@ mod tests {
         assert!(!app.quit_requested);
         assert_eq!(app.toast.as_ref().unwrap().message, "Quit cancelled");
         assert_eq!(app.tabs.len(), 1);
+    }
+
+    /// Open a compose tab with unsaved changes and return to the main view.
+    fn push_unsaved_draft(app: &mut App) {
+        push_compose(app, "To: bob@x.com\nSubject: Hi\n--- body ---\nHello");
+        let Some(Tab::Compose(ed, _, _)) = app.tabs.last_mut() else {
+            unreachable!();
+        };
+        ed.on_key(key(KeyCode::Char('x')));
+        assert!(ed.is_modified());
+        app.current_tab = 0;
+    }
+
+    #[test]
+    fn quit_with_unsaved_draft_needs_second_q() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_unsaved_draft(&mut app);
+        assert!(app.on_key(key(KeyCode::Char('Q'))));
+        assert_eq!(
+            app.toast.as_ref().unwrap().message,
+            "1 unsaved draft, press Q again to quit"
+        );
+        assert!(!app.on_key(key(KeyCode::Char('Q'))));
+    }
+
+    #[test]
+    fn other_key_cancels_quit_confirmation() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_unsaved_draft(&mut app);
+        assert!(app.on_key(key(KeyCode::Char('Q'))));
+        assert!(app.on_key(key(KeyCode::Char('j'))));
+        // The confirmation was reset, so Q warns again instead of quitting.
+        assert!(app.on_key(key(KeyCode::Char('Q'))));
+    }
+
+    #[test]
+    fn quit_with_unmodified_draft_is_immediate() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_compose(&mut app, "To: bob@x.com\nSubject: Hi\n--- body ---\nHello");
+        app.current_tab = 0;
+        assert!(!app.on_key(key(KeyCode::Char('Q'))));
     }
 
     #[test]

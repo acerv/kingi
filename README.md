@@ -223,7 +223,11 @@ available for retry.
 | `F`               | Toggle flagged-only filter               |
 | `Ctrl+S`          | Force sync                               |
 | `?`               | Help                                     |
-| `Q`               | Quit (waits for pending sends)           |
+| `Q`               | Quit (`Q` twice with unsaved drafts)     |
+
+With unsaved compose tabs open, `Q` asks for a second `Q` before quitting.
+If messages are still being sent, kingi quits once they finish; any other
+key cancels the pending quit.
 
 ### Email tab
 
