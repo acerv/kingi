@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Padding, Paragraph, Wrap},
 };
 use time::OffsetDateTime;
 use time::macros::format_description;
@@ -254,46 +254,50 @@ impl EmailView {
 /// The area is split into a header block (From/To/Cc/Date) and a scrollable
 /// body block below it.
 pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut EmailView) {
-    const LABEL: usize = 7;
-    let inner_width = area.width as usize;
-    let value_width = inner_width.saturating_sub(LABEL).max(1);
+    const LABEL: usize = 6;
+    // Long recipient lists are truncated so the body stays visible.
+    const MAX_SUBJECT_LINES: usize = 2;
+    const MAX_ADDR_LINES: usize = 3;
+
+    let card = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .padding(Padding::horizontal(1));
+    // Borders and padding take two columns on each side.
+    let text_width = (area.width as usize).saturating_sub(4).max(1);
+    let value_width = text_width.saturating_sub(LABEL).max(1);
 
     let from_str = format_addr_list(&view.from);
     let to_str = format_addr_list(&view.to);
     let cc_str = format_addr_list(&view.cc);
-    let from_lines = wrap_header_field("From : ", &from_str, value_width);
-    let to_lines = wrap_header_field("To   : ", &to_str, value_width);
-    let cc_lines = wrap_header_field("Cc   : ", &cc_str, value_width);
-    let subject_lines = wrap_header_field("Subj : ", view.subject(), value_width);
 
-    let crypto_line = crypto_status_line(&view.crypto_status);
-    let crypto_height = if crypto_line.is_some() { 1 } else { 0 };
-    let attachment_height = usize::from(!view.attachments.is_empty());
-
-    let header_height = (from_lines.len()
-        + to_lines.len()
-        + cc_lines.len()
-        + subject_lines.len()
-        + 1
-        + 1
-        + crypto_height
-        + attachment_height) as u16;
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(header_height), Constraint::Min(0)])
-        .split(area);
-
-    let mut header_text: Vec<Line> = Vec::new();
-    header_text.extend(from_lines);
-    header_text.extend(to_lines);
-    header_text.extend(cc_lines);
-    header_text.push(Line::from(vec![
-        Span::styled("Date : ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(view.date.clone()),
-    ]));
-    header_text.extend(subject_lines);
-    if let Some(line) = crypto_line {
+    let mut header_text: Vec<Line> =
+        wrap_header_field("", view.subject(), text_width, MAX_SUBJECT_LINES)
+            .into_iter()
+            .map(|l| l.patch_style(Style::default().add_modifier(Modifier::BOLD)))
+            .collect();
+    header_text.extend(wrap_header_field(
+        "From  ",
+        &from_str,
+        value_width,
+        MAX_ADDR_LINES,
+    ));
+    header_text.extend(wrap_header_field(
+        "To    ",
+        &to_str,
+        value_width,
+        MAX_ADDR_LINES,
+    ));
+    if !view.cc.is_empty() {
+        header_text.extend(wrap_header_field(
+            "Cc    ",
+            &cc_str,
+            value_width,
+            MAX_ADDR_LINES,
+        ));
+    }
+    header_text.extend(wrap_header_field("Date  ", &view.date, value_width, 1));
+    if let Some(line) = crypto_status_line(&view.crypto_status) {
         header_text.push(line);
     }
     if !view.attachments.is_empty() {
@@ -303,18 +307,19 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
         )));
     }
 
-    let header = Paragraph::new(header_text).block(
-        Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(Color::DarkGray)),
-    );
-    frame.render_widget(header, chunks[0]);
+    // Two rows for the card's top and bottom borders.
+    let header_height = (header_text.len() + 2) as u16;
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(header_height), Constraint::Min(0)])
+        .split(area);
+    frame.render_widget(Paragraph::new(header_text).block(card), chunks[0]);
 
-    // Keep a one column margin on the left and room for the scrollbar on
+    // Align the body with the card text, keep room for the scrollbar on
     // the right, and cap the text width so long lines stay readable.
     let body_area = ratatui::layout::Rect {
-        x: chunks[1].x + 1,
-        width: chunks[1].width.saturating_sub(2).min(BODY_MAX_WIDTH),
+        x: chunks[1].x + 2,
+        width: chunks[1].width.saturating_sub(3).min(BODY_MAX_WIDTH),
         ..chunks[1]
     };
     let body = Paragraph::new(borrow_lines(&view.body_lines)).wrap(Wrap { trim: false });
@@ -620,28 +625,36 @@ fn highlight_line_owned(raw: String, in_diff: bool) -> Line<'static> {
     Line::from(Span::styled(raw, style))
 }
 
-fn wrap_header_field<'a>(label: &'a str, value: &'a str, value_width: usize) -> Vec<Line<'a>> {
-    let label_style = Style::default().add_modifier(Modifier::BOLD);
-    let mut chars = value.chars();
-
-    let first: String = chars.by_ref().take(value_width).collect();
-    let mut lines = vec![Line::from(vec![
-        Span::styled(label, label_style),
-        Span::raw(first),
-    ])];
-
+/// Wrap `value` after `label` into lines of `value_width` characters,
+/// indenting continuation lines under the value. At most `max_lines` are
+/// produced; a truncated value ends with `…`.
+fn wrap_header_field<'a>(
+    label: &'a str,
+    value: &'a str,
+    value_width: usize,
+    max_lines: usize,
+) -> Vec<Line<'a>> {
+    let label_style = Style::default().fg(Color::DarkGray);
     let indent = " ".repeat(label.chars().count());
+    let mut chars = value.chars().peekable();
+    let mut lines = Vec::new();
     loop {
-        let chunk: String = chars.by_ref().take(value_width).collect();
-        if chunk.is_empty() {
-            break;
+        let mut chunk: String = chars.by_ref().take(value_width).collect();
+        let last = lines.len() + 1 == max_lines.max(1);
+        if last && chars.peek().is_some() {
+            chunk.pop();
+            chunk.push('…');
         }
-        lines.push(Line::from(vec![
-            Span::raw(indent.clone()),
-            Span::raw(chunk),
-        ]));
+        let lead = if lines.is_empty() {
+            Span::styled(label, label_style)
+        } else {
+            Span::raw(indent.clone())
+        };
+        lines.push(Line::from(vec![lead, Span::raw(chunk)]));
+        if last || chars.peek().is_none() {
+            return lines;
+        }
     }
-    lines
 }
 
 #[cfg(test)]
@@ -1163,7 +1176,7 @@ mod tests {
         let row = lines.iter().find(|l| l.contains("xxxx")).unwrap();
         assert_eq!(
             row.trim_end(),
-            format!(" {}", "x".repeat(BODY_MAX_WIDTH as usize))
+            format!("  {}", "x".repeat(BODY_MAX_WIDTH as usize))
         );
     }
 
@@ -1199,6 +1212,65 @@ mod tests {
         let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "short"));
         let lines = rendered_lines(&mut view, 80, 20);
         assert!(!lines.iter().any(|l| l.ends_with('┃')));
+    }
+
+    // ── header card ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn wrap_header_field_indents_continuation_lines() {
+        let lines = wrap_header_field("To  ", "abcdefgh", 3, 5);
+        let text: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(text, ["To  abc", "    def", "    gh"]);
+    }
+
+    #[test]
+    fn wrap_header_field_truncates_with_ellipsis() {
+        let lines = wrap_header_field("Cc  ", "abcdefghij", 3, 2);
+        let text: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(text, ["Cc  abc", "    de…"]);
+        // An exact fit is not truncated.
+        let lines = wrap_header_field("Cc  ", "abcdef", 3, 2);
+        assert_eq!(line_text(&lines[1]), "    def");
+    }
+
+    #[test]
+    fn wrap_header_field_empty_value_has_one_line() {
+        let lines = wrap_header_field("Date  ", "", 10, 1);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(line_text(&lines[0]), "Date  ");
+    }
+
+    #[test]
+    fn draw_header_card_shows_subject_first_and_caps_cc() {
+        let dir = temp_dir();
+        let cc: Vec<String> = (0..40).map(|i| format!("user{i}@example.com")).collect();
+        let mut view = make_view(
+            &dir,
+            &full_email("a@x.com", "b@x.com", &cc.join(", "), "Card subject", "Body"),
+        );
+        let lines = rendered_lines(&mut view, 80, 30);
+        assert!(lines[0].starts_with('┌'), "got:\n{}", lines.join("\n"));
+        assert!(
+            lines[1].contains("Card subject"),
+            "got:\n{}",
+            lines.join("\n")
+        );
+        assert!(
+            lines[2].contains("From  a@x.com"),
+            "got:\n{}",
+            lines.join("\n")
+        );
+        let cc_rows = lines.iter().filter(|l| l.contains("user")).count();
+        assert_eq!(cc_rows, 3, "got:\n{}", lines.join("\n"));
+        assert!(lines.iter().any(|l| l.contains("  Body")));
+    }
+
+    #[test]
+    fn draw_header_card_omits_empty_cc() {
+        let dir = temp_dir();
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "Body"));
+        let content = rendered_lines(&mut view, 80, 20).join("\n");
+        assert!(!content.contains("Cc "), "got:\n{content}");
     }
 
     // ── preview ─────────────────────────────────────────────────────────────
