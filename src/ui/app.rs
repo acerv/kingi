@@ -73,6 +73,8 @@ pub(super) struct HitAreas {
     pub(super) tabs: Vec<(u16, u16)>,
     pub(super) sidebar: Rect,
     pub(super) threads: Rect,
+    /// Preview pane, empty when hidden.
+    pub(super) preview: Rect,
     /// Area below the tab bar showing the current tab's content.
     pub(super) content: Rect,
 }
@@ -134,6 +136,10 @@ pub struct App {
     pub(super) status_error: Option<String>,
     pub(super) toast: Option<Toast>,
     pub(super) hit: HitAreas,
+    pub(super) show_preview: bool,
+    /// Preview of the selected email, keyed by Message-ID. `None` inside
+    /// when the email could not be loaded, so it is not retried each frame.
+    pub(super) preview: Option<(String, Option<Box<EmailView>>)>,
     terminal: Option<Terminal<CrosstermBackend<io::Stdout>>>,
     address_books: Vec<AddressBook>,
     clipboard: Option<Clipboard>,
@@ -190,6 +196,7 @@ impl App {
 
         let mut sidebar_state = ListState::default();
         sidebar_state.select(draw::sidebar_row_for_mailbox(&config.accounts, 0));
+        let show_preview = config.preview_enabled();
 
         Ok(Self {
             sidebar_state,
@@ -213,6 +220,8 @@ impl App {
             status_error: None,
             toast: None,
             hit: HitAreas::default(),
+            show_preview,
+            preview: None,
             terminal: Some(terminal),
             address_books,
             clipboard,
@@ -263,6 +272,42 @@ impl App {
         terminal::restore_terminal();
 
         Ok(())
+    }
+
+    /// Load the preview of the selected email if it changed. Previews never
+    /// run GPG and do not mark the email as read.
+    pub(super) fn refresh_preview(&mut self) {
+        let selected = self
+            .threads
+            .get(self.current_mb)
+            .and_then(|tv| tv.selected());
+        let Some(thread) = selected else {
+            self.preview = None;
+            return;
+        };
+        let id = &thread.parent.message_id;
+        if self.preview.as_ref().is_some_and(|(cur, _)| cur == id) {
+            return;
+        }
+        let view = EmailView::preview(&thread.parent).ok().map(Box::new);
+        self.preview = Some((id.clone(), view));
+    }
+
+    fn toggle_preview(&mut self) {
+        self.show_preview = !self.show_preview;
+        if !self.show_preview {
+            self.preview = None;
+        }
+    }
+
+    fn scroll_preview(&mut self, down: bool, steps: u16) {
+        if let Some((_, Some(ev))) = self.preview.as_mut() {
+            if down {
+                ev.scroll_down(steps);
+            } else {
+                ev.scroll_up(steps);
+            }
+        }
     }
 
     /// How long to wait for input before redrawing: short while the spinner
@@ -415,6 +460,8 @@ impl App {
                 } else {
                     self.prev_mailbox();
                 }
+            } else if self.hit.preview.contains(pos) {
+                self.scroll_preview(down, WHEEL_STEP as u16);
             } else if self.hit.threads.contains(pos)
                 && let Some(tv) = self.threads.get_mut(self.current_mb)
             {
@@ -585,6 +632,9 @@ impl App {
                 }
             }
             (_, KeyCode::Enter) => self.open_selected_email(),
+            (_, KeyCode::Char('p')) => self.toggle_preview(),
+            (KeyModifiers::CONTROL, KeyCode::Char('e')) => self.scroll_preview(true, 1),
+            (KeyModifiers::CONTROL, KeyCode::Char('y')) => self.scroll_preview(false, 1),
             (_, KeyCode::Char('/')) => {
                 let prev = self
                     .threads
@@ -1903,6 +1953,8 @@ mod tests {
             status_error: None,
             toast: None,
             hit: HitAreas::default(),
+            show_preview: false,
+            preview: None,
             terminal: None,
             address_books,
             clipboard: Clipboard::new().ok(),
@@ -3310,5 +3362,66 @@ mod tests {
         app.handle_mouse(click(2, y));
         assert!(app.status_error.is_none());
         assert_eq!(app.current_mb, 0, "dismissing click must not act");
+    }
+
+    // ── preview pane ─────────────────────────────────────────────────────────
+
+    fn write_email_with_body(dir: &std::path::Path, filename: &str, body: &str) {
+        let content = format!(
+            "Message-ID: <{filename}>\r\nFrom: Test <test@example.com>\r\n\
+             Subject: Subject {filename}\r\nDate: Mon, 01 Jan 2024 00:00:00 +0000\r\n\r\n{body}\r\n"
+        );
+        std::fs::write(dir.join("new").join(filename), content).unwrap();
+    }
+
+    fn preview_id(app: &App) -> Option<&str> {
+        app.preview.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    #[test]
+    fn preview_toggles_and_follows_selection() {
+        let dir = make_maildir_dir();
+        write_email_with_body(&dir, "a", "First body");
+        write_email_with_body(&dir, "b", "Second body");
+        let mut app = make_app_with_dirs(&[&dir]);
+        let first = app.threads[0].selected().unwrap().parent.message_id.clone();
+
+        app.handle_key(key(KeyCode::Char('p')));
+        let screen = render_screen(&mut app, 100, 30).join("\n");
+        assert_eq!(preview_id(&app), Some(first.as_str()));
+        assert!(screen.contains("body"), "got:\n{screen}");
+        assert!(app.hit.preview.height > 0);
+
+        app.handle_key(key(KeyCode::Char('j')));
+        render_screen(&mut app, 100, 30);
+        assert_ne!(preview_id(&app), Some(first.as_str()));
+
+        // Previewing does not mark emails as read.
+        assert!(app.threads[0].selected().unwrap().parent.is_unread());
+
+        app.handle_key(key(KeyCode::Char('p')));
+        assert!(app.preview.is_none());
+        render_screen(&mut app, 100, 30);
+        assert_eq!(app.hit.preview.height, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_scrolls_with_ctrl_e_y() {
+        let dir = make_maildir_dir();
+        let body: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
+        write_email_with_body(&dir, "a", &body);
+        let mut app = make_app_with_dirs(&[&dir]);
+        app.show_preview = true;
+        render_screen(&mut app, 100, 30);
+        let screen = render_screen(&mut app, 100, 30).join("\n");
+        assert!(screen.contains("line 0"), "got:\n{screen}");
+        app.handle_key(ctrl(KeyCode::Char('e')));
+        let screen = render_screen(&mut app, 100, 30).join("\n");
+        assert!(!screen.contains("line 0"), "got:\n{screen}");
+        app.handle_key(ctrl(KeyCode::Char('y')));
+        let screen = render_screen(&mut app, 100, 30).join("\n");
+        assert!(screen.contains("line 0"), "got:\n{screen}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

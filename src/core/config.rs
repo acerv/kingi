@@ -64,6 +64,9 @@ pub struct Ui {
     /// since capturing disables the terminal's own text selection.
     #[serde(default)]
     pub mouse: bool,
+    /// Show the preview pane below the thread list at startup.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,7 +140,8 @@ const DEFAULT_GLOBAL_CONFIG: &str = "\
 # merged_markers = []
 
 # [ui]
-# mouse = false
+# mouse   = false
+# preview = false
 ";
 
 const DEFAULT_ACCOUNT_CONFIG: &str = "\
@@ -264,6 +268,11 @@ impl Config {
     /// Return whether mouse support is enabled.
     pub fn mouse_enabled(&self) -> bool {
         self.ui.as_ref().is_some_and(|u| u.mouse)
+    }
+
+    /// Return whether the preview pane is shown at startup.
+    pub fn preview_enabled(&self) -> bool {
+        self.ui.as_ref().is_some_and(|u| u.preview)
     }
 
     /// Return custom merged-patch regex markers, if configured.
@@ -576,6 +585,15 @@ password = "pass"
         let cfg: Config = toml::from_str("").unwrap();
         assert!(!cfg.mouse_enabled());
         let cfg: Config = toml::from_str("[ui]").unwrap();
+        assert!(!cfg.mouse_enabled());
+    }
+
+    #[test]
+    fn preview_from_ui_section() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.preview_enabled());
+        let cfg: Config = toml::from_str("[ui]\npreview = true").unwrap();
+        assert!(cfg.preview_enabled());
         assert!(!cfg.mouse_enabled());
     }
 

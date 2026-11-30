@@ -169,7 +169,15 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
         .constraints([Constraint::Length(24), Constraint::Min(0)])
         .split(area);
     app.hit.sidebar = chunks[0];
-    app.hit.threads = chunks[1];
+    let (list_area, preview_area) = if app.show_preview {
+        let split =
+            Layout::vertical([Constraint::Percentage(40), Constraint::Min(5)]).split(chunks[1]);
+        (split[0], split[1])
+    } else {
+        (chunks[1], ratatui::layout::Rect::default())
+    };
+    app.hit.threads = list_area;
+    app.hit.preview = preview_area;
 
     app.sidebar_state.select(sidebar_row_for_mailbox(
         &app.config.accounts,
@@ -188,7 +196,28 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
     );
 
     if let Some(tv) = app.threads.get_mut(app.current_mb) {
-        threads::draw(frame, chunks[1], tv);
+        threads::draw(frame, list_area, tv);
+    }
+    if app.show_preview {
+        draw_preview(frame, preview_area, app);
+    }
+}
+
+/// Draw the preview of the selected email below the thread list.
+fn draw_preview(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
+    app.refresh_preview();
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    match &mut app.preview {
+        Some((_, Some(ev))) => email::draw(frame, inner, ev),
+        Some((_, None)) => frame.render_widget(
+            Paragraph::new(" Cannot load this email").style(Style::default().fg(Color::Red)),
+            inner,
+        ),
+        None => {}
     }
 }
 

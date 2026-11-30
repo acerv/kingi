@@ -44,6 +44,34 @@ impl EmailView {
         before_gpg: &mut dyn FnMut(),
         after_gpg: &mut dyn FnMut(),
     ) -> Result<Self> {
+        Self::build(email, |msg, attachments| {
+            decrypt_or_verify(msg, gpg_binary, before_gpg, after_gpg, attachments)
+        })
+    }
+
+    /// Build a lightweight view for the preview pane. GPG is never run, so
+    /// browsing does not spawn processes or prompt for passphrases;
+    /// encrypted emails show a placeholder until opened.
+    pub fn preview(email: &Email) -> Result<Self> {
+        Self::build(email, |msg, attachments| {
+            let body = extract_body(msg);
+            let encrypted = gpg::detect_pgp_mime(msg) == Some(PgpMimeType::Encrypted)
+                || gpg::detect_inline_pgp(&body) == Some(InlinePgpType::Encrypted);
+            if encrypted {
+                attachments.clear();
+                (ENCRYPTED_PREVIEW.to_string(), CryptoStatus::None)
+            } else {
+                (body, CryptoStatus::None)
+            }
+        })
+    }
+
+    /// Parse `email` and extract its body with `body_of`, which may decrypt
+    /// or verify it and adjust the attachment list.
+    fn build(
+        email: &Email,
+        body_of: impl FnOnce(&mail_parser::Message, &mut Vec<Attachment>) -> (String, CryptoStatus),
+    ) -> Result<Self> {
         let msg = email.to_message()?;
 
         // `Email` already resolved the Message-ID (synthesizing one when the
@@ -58,8 +86,7 @@ impl EmailView {
 
         // Detect and handle PGP content.
         let mut attachments = Attachment::from_message(&msg);
-        let (raw_body, crypto_status) =
-            decrypt_or_verify(&msg, gpg_binary, before_gpg, after_gpg, &mut attachments);
+        let (raw_body, crypto_status) = body_of(&msg, &mut attachments);
 
         let display_body = if raw_body.is_empty() {
             "— no text body —".to_string()
@@ -313,6 +340,9 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Body shown in the preview pane for encrypted emails.
+const ENCRYPTED_PREVIEW: &str = "⚷ Encrypted email — press Enter to open and decrypt it.";
 
 /// Maximum body text width: 100 columns plus the diff `+`/`-` marker, so
 /// patches following the kernel line limit are not wrapped.
@@ -1169,6 +1199,49 @@ mod tests {
         let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "short"));
         let lines = rendered_lines(&mut view, 80, 20);
         assert!(!lines.iter().any(|l| l.ends_with('┃')));
+    }
+
+    // ── preview ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn preview_shows_plain_body() {
+        let dir = temp_dir();
+        let path = write_email(
+            &dir,
+            "msg",
+            &full_email("a@x.com", "b@x.com", "", "Hi", "Preview body"),
+        );
+        let view = EmailView::preview(&Email::from_file(&path).unwrap()).unwrap();
+        assert_eq!(view.raw_body(), "Preview body");
+        assert_eq!(view.crypto_status, CryptoStatus::None);
+    }
+
+    #[test]
+    fn preview_hides_pgp_mime_encrypted_body() {
+        let dir = temp_dir();
+        let content = "Message-ID: <enc@test>\r\nFrom: a@x.com\r\nSubject: Secret\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\
+            --b\r\nContent-Type: application/octet-stream\r\n\r\n\
+            -----BEGIN PGP MESSAGE-----\r\nabc\r\n-----END PGP MESSAGE-----\r\n--b--\r\n";
+        let path = write_email(&dir, "msg", content);
+        let view = EmailView::preview(&Email::from_file(&path).unwrap()).unwrap();
+        assert_eq!(view.raw_body(), ENCRYPTED_PREVIEW);
+        assert!(view.attachments.is_empty());
+    }
+
+    #[test]
+    fn preview_hides_inline_encrypted_body() {
+        let dir = temp_dir();
+        let body = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----\n";
+        let path = write_email(
+            &dir,
+            "msg",
+            &full_email("a@x.com", "b@x.com", "", "Hi", body),
+        );
+        let view = EmailView::preview(&Email::from_file(&path).unwrap()).unwrap();
+        assert_eq!(view.raw_body(), ENCRYPTED_PREVIEW);
     }
 
     // ── extract_body ────────────────────────────────────────────────────────

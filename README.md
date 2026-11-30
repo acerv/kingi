@@ -23,6 +23,7 @@ cargo install --path .
 - Drafts and Trash mailboxes (auto-created if not configured)
 - Read/unread tracking, flagging, live search, unread-only filter
 - Multiple mailboxes with sidebar, tab-based email viewing
+- Optional preview pane below the thread list
 - Move emails or entire threads between mailboxes, with a filterable target list
 - Short confirmation toasts for moves, deletes, sends and drafts
 - SMTP sending via STARTTLS
@@ -92,6 +93,18 @@ merged_markers = [
 
 A plain-text `~/.config/kingi/accounts/<account>/signature` file, if present,
 is appended to every draft.
+
+### Preview pane
+
+Press `p` in the thread list to show the selected email below the list.
+The preview never runs GPG (encrypted emails show a placeholder until
+opened with `Enter`) and does not mark emails as read. To show it at
+startup, add to the global `config.toml`:
+
+```toml
+[ui]
+preview = true
+```
 
 ### Mouse
 
@@ -165,6 +178,8 @@ available for retry.
 | `m` / `M`         | Move email / move entire thread          |
 | `D`               | Delete email                             |
 | `Enter`           | Open email (in Drafts: reopen in editor) |
+| `p`               | Toggle preview pane                      |
+| `Ctrl+E`/`Ctrl+Y` | Scroll preview down / up                 |
 | `v`               | Toggle read / unread                     |
 | `Ctrl+f`          | Toggle flagged                           |
 | `Ctrl+x`          | Toggle merged                            |
