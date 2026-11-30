@@ -21,6 +21,9 @@ pub fn fit_string(s: &str, width: usize) -> String {
 
 /// Truncate a string to a certain length, adding '...' char if it overbounds.
 pub fn truncate_string(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
     let mut chars = s.chars();
     let mut out = String::with_capacity(max + 1);
     for _ in 0..max {
@@ -34,4 +37,20 @@ pub fn truncate_string(s: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_string_zero_width_is_empty() {
+        assert_eq!(truncate_string("hello", 0), "");
+    }
+
+    #[test]
+    fn truncate_string_adds_ellipsis() {
+        assert_eq!(truncate_string("hello", 3), "he…");
+        assert_eq!(truncate_string("hi", 3), "hi");
+    }
 }

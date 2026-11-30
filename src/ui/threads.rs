@@ -6,7 +6,10 @@ use crate::ui::utils;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState},
+    widgets::{
+        HighlightSpacing, List, ListItem, ListState, Scrollbar, ScrollbarOrientation,
+        ScrollbarState,
+    },
 };
 use regex::{Regex, RegexBuilder};
 use std::rc::Rc;
@@ -49,6 +52,48 @@ struct Row {
     thread: Rc<EmailThread>,
     status: crate::ui::markers::PatchStatus,
     superseded: bool,
+    /// Number of replies below this email in the full thread tree.
+    descendants: u32,
+    /// Whether no later sibling follows this row (draws `└─` vs `├─`).
+    last: bool,
+    /// Bit `k` is set when the ancestor at depth `k` has a later sibling,
+    /// so a `│` guide must be drawn in that column. Depths >= 64 are not
+    /// tracked and render as blank.
+    guides: u64,
+}
+
+/// Compute the `last` and `guides` fields of every row with a single
+/// backward pass, so connectors stay correct after filtering.
+fn compute_tree_guides(rows: &mut [Row]) {
+    // `seen[d]` is true when a later row at depth `d` exists before any
+    // shallower row, i.e. the current depth-`d` branch continues below.
+    let mut seen: Vec<bool> = Vec::new();
+    for row in rows.iter_mut().rev() {
+        let d = row.depth;
+        if seen.len() <= d {
+            seen.resize(d + 1, false);
+        }
+        row.last = !seen[d];
+        row.guides = (1..d.min(64))
+            .filter(|&k| seen[k])
+            .fold(0, |acc, k| acc | (1 << k));
+        seen[d] = true;
+        seen.truncate(d + 1);
+    }
+}
+
+/// Build the tree connector drawn before a reply's subject, e.g. `│ ├─ `.
+fn tree_prefix(row: &Row) -> String {
+    if row.depth == 0 {
+        return String::new();
+    }
+    let mut s = String::with_capacity(row.depth * 4 + 4);
+    for k in 1..row.depth {
+        let guide = k < 64 && row.guides & (1 << k) != 0;
+        s.push_str(if guide { "│ " } else { "  " });
+    }
+    s.push_str(if row.last { "└─ " } else { "├─ " });
+    s
 }
 
 /// Scrollable thread list sharing the same `ThreadList` as the `Maildir`.
@@ -67,6 +112,31 @@ pub struct ThreadsView {
 }
 
 impl ThreadsView {
+    /// Rebuild `rows` from the thread tree, applying the active filters.
+    fn rebuild_rows(&mut self) {
+        self.flatten();
+
+        if self.unread_only {
+            self.rows.retain(|r| r.thread.parent.is_unread());
+        }
+
+        if self.flagged_only {
+            self.rows
+                .retain(|r| r.thread.parent.has_mark(Flag::Flagged));
+        }
+
+        if let Some((_, ref re)) = self.search {
+            self.rows.retain(|r| re.is_match(&r.thread.parent.subject));
+        }
+
+        if let Some((_, ref re)) = self.sender_search {
+            self.rows
+                .retain(|r| re.is_match(&r.thread.parent.from.to_string()));
+        }
+
+        compute_tree_guides(&mut self.rows);
+    }
+
     fn flatten(&mut self) {
         self.rows.clear();
         let mut max_versions = std::collections::HashMap::new();
@@ -110,7 +180,7 @@ impl ThreadsView {
             markers,
             markers_cache,
         };
-        view.flatten();
+        view.rebuild_rows();
         if !view.rows.is_empty() {
             view.state.select(Some(0));
         }
@@ -183,25 +253,7 @@ impl ThreadsView {
             .get(old_idx)
             .map(|r| r.thread.parent.message_id.clone());
 
-        self.flatten();
-
-        if self.unread_only {
-            self.rows.retain(|r| r.thread.parent.is_unread());
-        }
-
-        if self.flagged_only {
-            self.rows
-                .retain(|r| r.thread.parent.has_mark(Flag::Flagged));
-        }
-
-        if let Some((_, ref re)) = self.search {
-            self.rows.retain(|r| re.is_match(&r.thread.parent.subject));
-        }
-
-        if let Some((_, ref re)) = self.sender_search {
-            self.rows
-                .retain(|r| re.is_match(&r.thread.parent.from.to_string()));
-        }
+        self.rebuild_rows();
 
         let new_idx = selected_id
             .and_then(|id| {
@@ -320,89 +372,124 @@ impl ThreadsView {
     }
 }
 
+/// Width of the status flags column: `⚷★↩→`.
+const FLAGS_W: usize = 4;
+/// Width of the date column, fits the longest label (`Mar 3 2024`).
+const DATE_W: usize = 11;
+/// Width of the unread marker column: `● `.
+const UNREAD_W: usize = 2;
+/// Below this width the date column is hidden.
+const DATE_MIN_WIDTH: usize = 70;
+/// Selected row background.
+const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
+/// Dimmed foreground for merged / superseded patches.
+const DIM_FG: Color = Color::Rgb(86, 95, 137);
+
+/// Column widths of a thread row, adapted to the available width.
+#[derive(Debug, PartialEq)]
+struct Columns {
+    from: usize,
+    subject: usize,
+    /// `0` when the date column is hidden.
+    date: usize,
+}
+
+impl Columns {
+    fn new(width: usize) -> Self {
+        let from = (width / 5).clamp(10, 24);
+        let date = if width >= DATE_MIN_WIDTH { DATE_W } else { 0 };
+        let date_gap = if date > 0 { 1 } else { 0 };
+        let fixed = UNREAD_W + from + 1 + 1 + FLAGS_W + date_gap + date;
+        Self {
+            from,
+            subject: width.saturating_sub(fixed),
+            date,
+        }
+    }
+}
+
+fn flag_span(on: bool, symbol: &'static str, color: Color) -> Span<'static> {
+    if on {
+        Span::styled(symbol, Style::default().fg(color))
+    } else {
+        Span::raw(" ")
+    }
+}
+
 /// Build a single `ListItem` for a thread row.
-fn build_row_item(row: &Row, subject_w: usize) -> ListItem<'static> {
-    const FROM_W: usize = 27;
-    const DATE_W: usize = 16;
-
+fn build_row_item(row: &Row, cols: &Columns) -> ListItem<'static> {
     let e = &row.thread.parent;
-    let from = utils::fit_string(e.from.short(), FROM_W);
-    let indent = if row.depth == 0 {
-        String::new()
-    } else {
-        format!("{}└ ", "  ".repeat(row.depth - 1))
-    };
-    let subject = if e.subject.is_empty() {
-        "(no subject)".to_string()
-    } else {
-        e.subject.clone()
-    };
-    let subject_avail = subject_w.saturating_sub(indent.chars().count());
-    let subject_padded = utils::fit_string(&subject, subject_avail);
-    let mut text_style = Style::default();
+    let unread = e.is_unread();
+    let flagged = e.has_mark(Flag::Flagged);
 
-    if e.is_unread() {
-        text_style = text_style.fg(Color::Green).add_modifier(Modifier::BOLD);
-    } else if e.has_mark(Flag::Flagged) {
+    let mut text_style = Style::default();
+    if unread {
+        text_style = text_style.add_modifier(Modifier::BOLD);
+    } else if flagged {
         text_style = text_style.fg(Color::Red);
     } else if row.superseded || row.status == crate::ui::markers::PatchStatus::Merged {
-        text_style = text_style.fg(Color::Rgb(86, 95, 137));
+        text_style = text_style.fg(DIM_FG);
     } else if row.status == crate::ui::markers::PatchStatus::Reviewed {
         text_style = text_style.fg(Color::Yellow);
     }
 
-    let flagged_span = if e.has_mark(Flag::Flagged) {
-        Span::styled("★", Style::default().fg(Color::Yellow))
+    // Keep deep connectors from eating the whole subject column.
+    let mut prefix = tree_prefix(row);
+    let mut prefix_len = prefix.chars().count();
+    let max_prefix = cols.subject / 2;
+    if prefix_len > max_prefix {
+        prefix = prefix.chars().skip(prefix_len - max_prefix).collect();
+        prefix_len = max_prefix;
+    }
+
+    let count = if row.depth == 0 && row.descendants > 0 {
+        format!(" [{}]", row.descendants)
     } else {
-        Span::raw(" ")
+        String::new()
     };
-    let replied_span = if e.has_mark(Flag::Replied) {
-        Span::styled("↩", Style::default().fg(Color::Yellow))
+
+    let subject = if e.subject.is_empty() {
+        "(no subject)"
     } else {
-        Span::raw(" ")
+        e.subject.as_str()
     };
-    let passed_span = if e.has_mark(Flag::Passed) {
-        Span::styled("→ ", Style::default().fg(Color::Yellow))
-    } else {
-        Span::raw("  ")
-    };
-    let encrypted_span = if e.is_encrypted {
-        Span::styled("⚷", Style::default().fg(Color::Magenta))
-    } else {
-        Span::raw(" ")
-    };
-    ListItem::new(Line::from(vec![
-        Span::styled(from, text_style),
+    let count_len = count.chars().count();
+    let subject =
+        utils::truncate_string(subject, cols.subject.saturating_sub(prefix_len + count_len));
+    let pad = cols
+        .subject
+        .saturating_sub(prefix_len + subject.chars().count() + count_len);
+
+    let mut spans = vec![
+        flag_span(unread, "●", Color::Green),
         Span::raw(" "),
-        Span::styled(indent, Style::default().fg(Color::DarkGray)),
-        Span::styled(subject_padded, text_style),
+        Span::styled(utils::fit_string(e.from.short(), cols.from), text_style),
         Span::raw(" "),
-        encrypted_span,
-        flagged_span,
-        replied_span,
-        passed_span,
-        Span::styled(
-            format!("{:<DATE_W$}", humanize_date(e.timestamp)),
+        Span::styled(prefix, Style::default().fg(Color::DarkGray)),
+        Span::styled(subject, text_style),
+        Span::styled(count, Style::default().fg(Color::DarkGray)),
+        Span::raw(" ".repeat(pad + 1)),
+        flag_span(e.is_encrypted, "⚷", Color::Magenta),
+        flag_span(flagged, "★", Color::Yellow),
+        flag_span(e.has_mark(Flag::Replied), "↩", Color::Yellow),
+        flag_span(e.has_mark(Flag::Passed), "→", Color::Yellow),
+    ];
+    if cols.date > 0 {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            utils::fit_string(&humanize_date(e.timestamp), cols.date),
             Style::default().fg(Color::Cyan),
-        ),
-    ]))
+        ));
+    }
+    ListItem::new(Line::from(spans))
 }
 
 /// Render the thread list into `area`.
 pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut ThreadsView) {
-    const FROM_W: usize = 27;
-    const DATE_W: usize = 16;
-    const FLAGS_W: usize = 5; // "⚷★↩→ " etc.
-    let usable = area.width.saturating_sub(2) as usize;
-    let subject_w = usable.saturating_sub(FROM_W + DATE_W + FLAGS_W + 2);
-
     let total = view.rows.len();
     let height = area.height as usize;
 
     if total == 0 || height == 0 {
-        let widget =
-            List::new(Vec::<ListItem>::new()).block(Block::default().borders(Borders::NONE));
-        frame.render_widget(widget, area);
         return;
     }
 
@@ -417,26 +504,41 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
     }
     *view.state.offset_mut() = offset;
 
+    // One column for the selection bar and one for the scrollbar.
+    let cols = Columns::new(area.width.saturating_sub(2) as usize);
+
     let end = (offset + height).min(total);
     let items: Vec<ListItem> = view.rows[offset..end]
         .iter()
-        .map(|row| build_row_item(row, subject_w))
+        .map(|row| build_row_item(row, &cols))
         .collect();
 
     let mut visible_state = ListState::default();
     visible_state.select(Some(selected - offset));
 
+    let list_area = ratatui::layout::Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    };
     let widget = List::new(items)
-        .block(Block::default().borders(Borders::NONE))
-        .highlight_style(
-            Style::default()
-                .bg(Color::Blue)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("> ");
+        .highlight_style(Style::default().bg(SELECTION_BG))
+        .highlight_symbol(Span::styled("▌", Style::default().fg(Color::Cyan)))
+        .highlight_spacing(HighlightSpacing::Always);
+    frame.render_stateful_widget(widget, list_area, &mut visible_state);
 
-    frame.render_stateful_widget(widget, area, &mut visible_state);
+    if total > height {
+        let mut sb_state = ScrollbarState::new(total - height + 1)
+            .viewport_content_length(height)
+            .position(offset);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(Style::default().fg(Color::DarkGray))
+            .thumb_symbol("┃")
+            .thumb_style(Style::default().fg(Color::Gray));
+        frame.render_stateful_widget(scrollbar, area, &mut sb_state);
+    }
 }
 
 pub(crate) fn version_of(subject: &str) -> (u32, String) {
@@ -606,14 +708,19 @@ impl FlattenCtx<'_> {
             };
             let superseded = inherited_sup || superseded_by_key || superseded_by_descendant;
 
+            let idx = out.len();
             out.push(Row {
                 depth,
                 thread: thread.clone(),
                 status,
                 superseded,
+                descendants: 0,
+                last: true,
+                guides: 0,
             });
             let replies = thread.replies.borrow();
             self.flatten(&replies, depth + 1, out, Some(status), superseded);
+            out[idx].descendants = (out.len() - idx - 1) as u32;
         }
     }
 }
@@ -1380,5 +1487,131 @@ mod tests {
             !content.contains('★'),
             "unexpected flagged indicator:\n{content}"
         );
+    }
+
+    // ── tree connectors / layout ───────────────────────────────────────────────
+
+    fn prefixes(view: &ThreadsView) -> Vec<String> {
+        view.rows.iter().map(tree_prefix).collect()
+    }
+
+    #[test]
+    fn tree_prefix_draws_connectors() {
+        // Tree: A → [B → [C, D], E]
+        let b = thread("b", "", "B", false);
+        b.replies.borrow_mut().push(thread("c", "", "C", false));
+        b.replies.borrow_mut().push(thread("d", "", "D", false));
+        let a = thread("a", "", "A", false);
+        a.replies.borrow_mut().push(b);
+        a.replies.borrow_mut().push(thread("e", "", "E", false));
+        let view = ThreadsView::new(tlist(vec![a]));
+        assert_eq!(prefixes(&view), ["", "├─ ", "│ ├─ ", "│ └─ ", "└─ "]);
+    }
+
+    #[test]
+    fn tree_prefix_no_guide_under_last_child() {
+        // Tree: A → [B → [C]]
+        let b = with_reply(thread("b", "", "B", false), thread("c", "", "C", false));
+        let a = with_reply(thread("a", "", "A", false), b);
+        let view = ThreadsView::new(tlist(vec![a]));
+        assert_eq!(prefixes(&view), ["", "└─ ", "  └─ "]);
+    }
+
+    #[test]
+    fn tree_prefix_recomputed_after_filter() {
+        // Tree: A → [B, C]; filtering out C makes B the last child.
+        let a = thread("a", "", "Patch", false);
+        a.replies
+            .borrow_mut()
+            .push(thread("b", "", "Re: Patch", false));
+        a.replies.borrow_mut().push(thread("c", "", "Other", false));
+        let mut view = ThreadsView::new(tlist(vec![a]));
+        view.set_search(Some("patch"));
+        assert_eq!(prefixes(&view), ["", "└─ "]);
+    }
+
+    #[test]
+    fn rows_count_descendants() {
+        let b = with_reply(thread("b", "", "B", false), thread("c", "", "C", false));
+        let a = with_reply(thread("a", "", "A", false), b);
+        let view = ThreadsView::new(tlist(vec![a, thread("d", "", "D", false)]));
+        let counts: Vec<u32> = view.rows.iter().map(|r| r.descendants).collect();
+        assert_eq!(counts, [2, 1, 0, 0]);
+    }
+
+    #[test]
+    fn draw_shows_reply_count_on_root_only() {
+        let b = with_reply(
+            thread("b", "Bob", "Re: Topic", false),
+            thread("c", "Carol", "Re: Topic", false),
+        );
+        let a = with_reply(thread("a", "Alice", "Topic", false), b);
+        let mut view = ThreadsView::new(tlist(vec![a]));
+        let lines = rendered_lines(&mut view, 80, 3);
+        assert!(lines[0].contains("Topic [2]"), "got:\n{}", lines.join("\n"));
+        assert!(!lines[1].contains('['), "got:\n{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn draw_shows_unread_dot() {
+        let mut view = ThreadsView::new(tlist(vec![
+            thread("a", "Alice", "Unread", true),
+            thread("b", "Bob", "Read", false),
+        ]));
+        let lines = rendered_lines(&mut view, 80, 2);
+        assert!(lines[0].contains('●'), "got:\n{}", lines.join("\n"));
+        assert!(!lines[1].contains('●'), "got:\n{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn draw_marks_selection_with_bar() {
+        let mut view = ThreadsView::new(tlist(vec![
+            thread("a", "Alice", "First", false),
+            thread("b", "Bob", "Second", false),
+        ]));
+        view.next_email(1);
+        let lines = rendered_lines(&mut view, 80, 2);
+        assert!(!lines[0].starts_with('▌'));
+        assert!(lines[1].starts_with('▌'));
+    }
+
+    #[test]
+    fn columns_hide_date_on_narrow_width() {
+        assert_eq!(Columns::new(60).date, 0);
+        assert_eq!(Columns::new(DATE_MIN_WIDTH).date, DATE_W);
+    }
+
+    #[test]
+    fn columns_fill_width_exactly() {
+        for w in [40, 60, 80, 200] {
+            let c = Columns::new(w);
+            let date = if c.date > 0 { c.date + 1 } else { 0 };
+            assert_eq!(UNREAD_W + c.from + 1 + c.subject + 1 + FLAGS_W + date, w);
+        }
+    }
+
+    #[test]
+    fn columns_scale_sender_width() {
+        assert_eq!(Columns::new(40).from, 10);
+        assert_eq!(Columns::new(100).from, 20);
+        assert_eq!(Columns::new(300).from, 24);
+    }
+
+    #[test]
+    fn draw_shows_scrollbar_only_when_overflowing() {
+        let mut view = ThreadsView::new(tlist(vec![thread("a", "Alice", "Hello", false)]));
+        let lines = rendered_lines(&mut view, 80, 3);
+        assert!(!lines.iter().any(|l| l.ends_with('┃')));
+
+        let emails = (0..20)
+            .map(|i| thread(&format!("m{i}"), "x", "s", false))
+            .collect();
+        let mut view = ThreadsView::new(tlist(emails));
+        let lines = rendered_lines(&mut view, 80, 5);
+        assert!(lines[0].ends_with('┃'), "got:\n{}", lines.join("\n"));
+        view.last_email();
+        let lines = rendered_lines(&mut view, 80, 5);
+        assert!(lines[4].ends_with('┃'), "got:\n{}", lines.join("\n"));
+        assert!(!lines[0].ends_with('┃'), "got:\n{}", lines.join("\n"));
     }
 }
