@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andrea Cervesato <andrea.cervesato@suse.com>
-use super::app::{App, MoveMode, SearchMode, SendMode, Tab};
+use super::app::{App, MoveMode, SearchMode, SendMode, Tab, filter_labels};
 use crate::core::config;
 use crate::core::maildir::{Maildir, SortOrder};
 use crate::ui::utils;
@@ -76,6 +76,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     }
 
     draw_statusbar(frame, chunks[2], app);
+    draw_toast(frame, app);
     draw_move_popup(frame, app);
     draw_send_popup(frame, app);
     draw_error_popup(frame, app);
@@ -409,19 +410,61 @@ fn draw_move_popup(frame: &mut ratatui::Frame, app: &App) {
         selected,
         ref labels,
         thread,
+        ref filter,
     } = app.move_mode
     else {
         return;
     };
 
-    if !labels.is_empty() {
-        let title = if thread {
-            " Move thread to "
-        } else {
-            " Move to "
-        };
-        draw_list_popup(frame, title, labels, selected);
+    let target = if thread { "Move thread to" } else { "Move to" };
+    let title = match filter {
+        Some(f) => format!(" {target} /{f}_ "),
+        None => format!(" {target} "),
+    };
+    let mut items: Vec<String> = filter_labels(labels, filter.as_deref())
+        .into_iter()
+        .map(|i| labels[i].clone())
+        .collect();
+    if items.is_empty() {
+        items.push("No matches".to_string());
     }
+    draw_list_popup(frame, &title, &items, selected);
+}
+
+/// Draw the toast notification, if any, right-aligned above the status bar.
+fn draw_toast(frame: &mut ratatui::Frame, app: &App) {
+    let Some(toast) = &app.toast else {
+        return;
+    };
+    let area = frame.area();
+    if area.height < 3 {
+        return;
+    }
+    let line = Line::from(vec![
+        Span::styled(
+            " ✔ ",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(utils::truncate_string(
+            &toast.message,
+            area.width.saturating_sub(6) as usize,
+        )),
+        Span::raw(" "),
+    ]);
+    let width = (line.width() as u16).min(area.width);
+    let rect = ratatui::layout::Rect::new(
+        area.x + area.width - width,
+        area.y + area.height - 2,
+        width,
+        1,
+    );
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(utils::SELECTION_BG)),
+        rect,
+    );
 }
 
 fn draw_send_popup(frame: &mut ratatui::Frame, app: &App) {
@@ -479,10 +522,11 @@ pub fn draw_list_popup(frame: &mut ratatui::Frame, title: &str, items: &[String]
     let list = List::new(list_items)
         .highlight_style(
             Style::default()
-                .fg(Color::Cyan)
+                .bg(utils::SELECTION_BG)
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("> ");
+        .highlight_symbol(Span::styled("▌", Style::default().fg(Color::Cyan)))
+        .highlight_spacing(HighlightSpacing::Always);
 
     frame.render_stateful_widget(list, inner_chunks[1], &mut state);
 }

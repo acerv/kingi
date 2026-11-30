@@ -23,7 +23,8 @@ cargo install --path .
 - Drafts and Trash mailboxes (auto-created if not configured)
 - Read/unread tracking, flagging, live search, unread-only filter
 - Multiple mailboxes with sidebar, tab-based email viewing
-- Move emails or entire threads between mailboxes
+- Move emails or entire threads between mailboxes, with a filterable target list
+- Short confirmation toasts for moves, deletes, sends and drafts
 - SMTP sending via STARTTLS
 - Periodic background sync via a configurable shell command (e.g. `mbsync`)
 - Quick reply templates bound to number keys (`1`-`9`, `0`)
@@ -192,6 +193,15 @@ available for retry.
 | `j`/`k`  | Navigate dialog options               |
 | `Enter`  | Confirm (Send / Save draft / Discard) |
 | `Esc`    | Back to editor                        |
+
+### Move dialog
+
+| Key               | Action                                   |
+| ----------------- | ---------------------------------------- |
+| `j`/`k`/`↑`/`↓`   | Select mailbox (`↑`/`↓` while filtering) |
+| `/`               | Filter mailboxes by name                 |
+| `Enter`           | Move                                     |
+| `Esc`             | Clear filter / close                     |
 
 ### Global
 

@@ -351,13 +351,14 @@ impl Editor {
             let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
             draw_field(frame, chunks[0], field, true);
             let mut state = ListState::default().with_selected(self.path_selected);
-            let list = List::new(self.path_matches.clone())
+            let list = List::new(self.path_matches.iter().map(String::as_str))
                 .highlight_style(
                     Style::default()
-                        .fg(Color::Cyan)
+                        .bg(crate::ui::utils::SELECTION_BG)
                         .add_modifier(Modifier::BOLD),
                 )
-                .highlight_symbol("> ");
+                .highlight_symbol(Span::styled("▌", Style::default().fg(Color::Cyan)))
+                .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
             frame.render_stateful_widget(list, chunks[1], &mut state);
         }
     }

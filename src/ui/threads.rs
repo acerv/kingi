@@ -221,6 +221,22 @@ impl ThreadsView {
         self.state.select(Some(self.rows.len().saturating_sub(1)));
     }
 
+    /// Message shown when no row is visible, explaining which filter (if
+    /// any) hides the emails.
+    fn empty_message(&self) -> String {
+        if let Some((q, _)) = &self.search {
+            format!("No emails match \"{}\"", utils::truncate_string(q, 40))
+        } else if let Some((q, _)) = &self.sender_search {
+            format!("No emails from \"{}\"", utils::truncate_string(q, 40))
+        } else if self.unread_only {
+            "No unread emails".to_string()
+        } else if self.flagged_only {
+            "No flagged emails".to_string()
+        } else {
+            "No emails".to_string()
+        }
+    }
+
     /// Return the 1-based selected row and the number of visible rows.
     pub fn position(&self) -> Option<(usize, usize)> {
         self.state.selected().map(|i| (i + 1, self.rows.len()))
@@ -487,7 +503,19 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
     let total = view.rows.len();
     let height = area.height as usize;
 
-    if total == 0 || height == 0 {
+    if height == 0 {
+        return;
+    }
+    if total == 0 {
+        let msg = ratatui::widgets::Paragraph::new(view.empty_message())
+            .alignment(ratatui::layout::Alignment::Center)
+            .style(Style::default().fg(Color::DarkGray));
+        let row = ratatui::layout::Rect {
+            y: area.y + area.height / 2,
+            height: 1,
+            ..area
+        };
+        frame.render_widget(msg, row);
         return;
     }
 
@@ -1599,5 +1627,30 @@ mod tests {
         let lines = rendered_lines(&mut view, 80, 5);
         assert!(lines[4].ends_with('┃'), "got:\n{}", lines.join("\n"));
         assert!(!lines[0].ends_with('┃'), "got:\n{}", lines.join("\n"));
+    }
+
+    // ── empty states ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn empty_message_explains_active_filter() {
+        let mut view = ThreadsView::new(tlist(vec![thread("a", "Alice", "Hello", false)]));
+        view.set_search(Some("zzz"));
+        assert_eq!(view.empty_message(), "No emails match \"zzz\"");
+        view.set_search(None);
+        view.set_sender_search(Some("bob"));
+        assert_eq!(view.empty_message(), "No emails from \"bob\"");
+        view.set_sender_search(None);
+        view.toggle_unread();
+        assert_eq!(view.empty_message(), "No unread emails");
+        view.toggle_unread();
+        view.toggle_flagged_only();
+        assert_eq!(view.empty_message(), "No flagged emails");
+    }
+
+    #[test]
+    fn draw_shows_empty_message() {
+        let mut view = ThreadsView::new(tlist(vec![]));
+        let lines = rendered_lines(&mut view, 40, 5);
+        assert_eq!(lines[2].trim(), "No emails");
     }
 }

@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 const POLLING_TIME: u64 = 5;
 /// Redraw interval while a background job runs, to animate the spinner.
 const SPINNER_TICK: Duration = Duration::from_millis(100);
+/// How long a toast notification stays on screen.
+const TOAST_DURATION: Duration = Duration::from_secs(3);
 const MAX_NOTIFICATION_EMAILS: usize = 5;
 const MAX_NOTIFICATION_SUBJECT_LEN: usize = 40;
 
@@ -40,10 +42,30 @@ pub(super) enum LastSearch {
 pub(super) enum MoveMode {
     Off,
     Active {
+        /// Index into the filtered labels.
         selected: usize,
         labels: Vec<String>,
         thread: bool,
+        /// Filter typed after `/`; `None` when not filtering.
+        filter: Option<String>,
     },
+}
+
+/// Indices of `labels` matching `filter` (case-insensitive substring).
+pub(super) fn filter_labels(labels: &[String], filter: Option<&str>) -> Vec<usize> {
+    let needle = filter.unwrap_or_default().to_lowercase();
+    labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.to_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A short-lived confirmation message shown above the status bar.
+pub(super) struct Toast {
+    pub(super) message: String,
+    expires: Instant,
 }
 
 pub(super) enum SendMode {
@@ -92,6 +114,7 @@ pub struct App {
     pub(super) send_mode: SendMode,
     pub(super) help: Option<HelpView>,
     pub(super) status_error: Option<String>,
+    pub(super) toast: Option<Toast>,
     terminal: Option<Terminal<CrosstermBackend<io::Stdout>>>,
     address_books: Vec<AddressBook>,
     clipboard: Option<Clipboard>,
@@ -168,6 +191,7 @@ impl App {
             send_mode: SendMode::Off,
             help: None,
             status_error: None,
+            toast: None,
             terminal: Some(terminal),
             address_books,
             clipboard,
@@ -196,16 +220,12 @@ impl App {
                 self.trigger_sync(false);
             }
 
+            self.expire_toast();
             let mut terminal = self.terminal.take().unwrap();
             terminal.draw(|frame| draw::draw(frame, self))?;
             self.terminal = Some(terminal);
 
-            let timeout = if self.is_syncing() {
-                SPINNER_TICK
-            } else {
-                Duration::from_secs(POLLING_TIME)
-            };
-            if event::poll(timeout)?
+            if event::poll(self.poll_timeout())?
                 && let Event::Key(key) = event::read()?
             {
                 if key.kind != event::KeyEventKind::Press {
@@ -221,6 +241,38 @@ impl App {
         terminal::restore_terminal();
 
         Ok(())
+    }
+
+    /// How long to wait for input before redrawing: short while the spinner
+    /// animates, and no longer than the remaining toast lifetime.
+    fn poll_timeout(&self) -> Duration {
+        let timeout = if self.is_syncing() {
+            SPINNER_TICK
+        } else {
+            Duration::from_secs(POLLING_TIME)
+        };
+        match &self.toast {
+            Some(t) => timeout.min(t.expires.saturating_duration_since(Instant::now())),
+            None => timeout,
+        }
+    }
+
+    /// Show a toast notification for `TOAST_DURATION`.
+    pub(super) fn notify(&mut self, message: impl Into<String>) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            expires: Instant::now() + TOAST_DURATION,
+        });
+    }
+
+    fn expire_toast(&mut self) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.expires <= Instant::now())
+        {
+            self.toast = None;
+        }
     }
 
     /// Check if a pending sync has completed. Returns `true` when the sync finished.
@@ -271,6 +323,7 @@ impl App {
                     }
                 } else if is_manual {
                     self.status_error = None;
+                    self.notify("Mail synced");
                 }
                 self.pending_sync = None;
                 true
@@ -365,6 +418,7 @@ impl App {
             (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
                 if let Some(tv) = self.threads.get(self.current_mb) {
                     tv.mark_all_read();
+                    self.notify("Marked all as read");
                 }
             }
             (KeyModifiers::CONTROL, KeyCode::Char('f')) => self.toggle_flagged_thread(),
@@ -600,6 +654,7 @@ impl App {
                     self.status_error = Some(format!("{err:#}"));
                     return;
                 }
+                self.notify("Message sent");
                 if let Some((id, is_fwd)) = kind_id {
                     let flag = if is_fwd { Flag::Passed } else { Flag::Replied };
                     for md in &self.maildirs {
@@ -635,6 +690,7 @@ impl App {
                             if let Some(tv) = self.threads.get_mut(idx) {
                                 tv.invalidate();
                             }
+                            self.notify("Draft saved");
                         }
                     } else {
                         self.status_error = Some("Drafts mailbox is unavailable".to_string());
@@ -645,7 +701,7 @@ impl App {
                     return;
                 }
             }
-            SendAction::Discard => {}
+            SendAction::Discard => self.notify("Draft discarded"),
         }
         self.close_current_tab();
     }
@@ -725,10 +781,11 @@ impl App {
                     Some(Tab::Email(ev, _)) => Some(ev.raw_body().to_string()),
                     _ => None,
                 };
-                if let Some(raw) = raw
-                    && let Err(e) = self.copy_to_clipboard(&raw)
-                {
-                    self.status_error = Some(format!("clipboard: {e:#?}"));
+                if let Some(raw) = raw {
+                    match self.copy_to_clipboard(&raw) {
+                        Ok(()) => self.notify("Copied body to clipboard"),
+                        Err(e) => self.status_error = Some(format!("clipboard: {e:#?}")),
+                    }
                 }
             }
             _ => {}
@@ -878,6 +935,7 @@ impl App {
         let id = thread.parent.message_id.clone();
         self.maildirs[self.current_mb].remove_by_id(&id);
         self.threads[self.current_mb].invalidate();
+        self.notify("Email deleted");
     }
 
     fn delete_current_tab_email(&mut self) {
@@ -909,6 +967,7 @@ impl App {
             tv.invalidate();
         }
         self.close_current_tab();
+        self.notify("Email deleted");
     }
 
     pub fn is_syncing(&self) -> bool {
@@ -1228,6 +1287,7 @@ impl App {
                 selected: 0,
                 labels,
                 thread,
+                filter: None,
             };
         }
     }
@@ -1237,34 +1297,50 @@ impl App {
             ref mut selected,
             ref labels,
             thread,
+            ref mut filter,
         } = self.move_mode
         else {
             return;
         };
-        let count = labels.len();
+        let matches = filter_labels(labels, filter.as_deref());
+        let typing = filter.is_some();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                *selected = (*selected + 1).min(count.saturating_sub(1));
+            KeyCode::Down => *selected = (*selected + 1).min(matches.len().saturating_sub(1)),
+            KeyCode::Up => *selected = selected.saturating_sub(1),
+            KeyCode::Char('j') if !typing => {
+                *selected = (*selected + 1).min(matches.len().saturating_sub(1));
             }
-            KeyCode::Char('k') | KeyCode::Up => {
-                *selected = selected.saturating_sub(1);
+            KeyCode::Char('k') if !typing => *selected = selected.saturating_sub(1),
+            KeyCode::Char('/') if !typing => {
+                *filter = Some(String::new());
+                *selected = 0;
+            }
+            KeyCode::Char(c) if typing && !ctrl => {
+                filter.get_or_insert_default().push(c);
+                *selected = 0;
+            }
+            KeyCode::Backspace if typing => {
+                filter.get_or_insert_default().pop();
+                *selected = 0;
+            }
+            KeyCode::Esc if typing => {
+                *filter = None;
+                *selected = 0;
             }
             KeyCode::Enter => {
-                let sel = *selected;
-                let is_thread = thread;
+                let label_idx = matches.get(*selected).copied();
                 self.move_mode = MoveMode::Off;
-                let target_idx = self.move_targets().nth(sel).map(|(i, _)| i);
+                let target_idx = label_idx.and_then(|n| self.move_targets().nth(n).map(|(i, _)| i));
                 if let Some(idx) = target_idx {
-                    if is_thread {
+                    if thread {
                         self.move_selected_thread(idx);
                     } else {
                         self.move_selected_email(idx);
                     }
                 }
             }
-            KeyCode::Esc => {
-                self.move_mode = MoveMode::Off;
-            }
+            KeyCode::Esc => self.move_mode = MoveMode::Off,
             _ => {}
         }
     }
@@ -1308,6 +1384,7 @@ impl App {
 
         let _ = self.maildirs[target_idx].sync();
         self.threads[target_idx].invalidate();
+        self.notify(format!("Moved to {}", self.mailboxes[target_idx].label));
     }
 
     fn move_selected_email(&mut self, target_mb_idx: usize) {
@@ -1381,6 +1458,12 @@ impl App {
 
         let _ = self.maildirs[target_mb_idx].sync();
         self.threads[target_mb_idx].invalidate();
+        let n = all_paths.len();
+        self.notify(format!(
+            "Moved thread ({n} email{}) to {}",
+            if n == 1 { "" } else { "s" },
+            self.mailboxes[target_mb_idx].label
+        ));
     }
 
     /// Copy `text` to the system clipboard.
@@ -1711,6 +1794,7 @@ mod tests {
             send_mode: SendMode::Off,
             help: None,
             status_error: None,
+            toast: None,
             terminal: None,
             address_books,
             clipboard: Clipboard::new().ok(),
@@ -2905,5 +2989,129 @@ mod tests {
         }
         let screen = render_screen(&mut app, 100, 10);
         assert!(screen[0].contains("✎ Draft ●"), "got: {:?}", screen[0]);
+    }
+
+    // ── toasts ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn move_email_shows_toast() {
+        let src = make_maildir_dir();
+        let dst = make_maildir_dir();
+        write_test_email(&src, "msg1:2,S");
+        let labels = ["Inbox".to_string(), "Archive".to_string()];
+        let mut app = make_app_with_labeled_dirs(&labels, &[&src, &dst]);
+        app.move_selected_email(1);
+        assert_eq!(app.toast.as_ref().unwrap().message, "Moved to Archive");
+        let screen = render_screen(&mut app, 100, 10);
+        assert!(
+            screen[8].trim_end().ends_with("✔ Moved to Archive"),
+            "got: {:?}",
+            screen[8]
+        );
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn toast_expires_and_bounds_poll_timeout() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        assert_eq!(app.poll_timeout(), Duration::from_secs(POLLING_TIME));
+        app.notify("hello");
+        assert!(app.poll_timeout() <= TOAST_DURATION);
+        app.expire_toast();
+        assert!(app.toast.is_some());
+        app.toast.as_mut().unwrap().expires = Instant::now();
+        app.expire_toast();
+        assert!(app.toast.is_none());
+    }
+
+    // ── move popup filter ────────────────────────────────────────────────────
+
+    #[test]
+    fn filter_labels_is_case_insensitive_substring() {
+        let labels: Vec<String> = ["Archive", "Trash", "Lists/LKML"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(filter_labels(&labels, None), [0, 1, 2]);
+        assert_eq!(filter_labels(&labels, Some("")), [0, 1, 2]);
+        assert_eq!(filter_labels(&labels, Some("ar")), [0]);
+        assert_eq!(filter_labels(&labels, Some("lkml")), [2]);
+        assert!(filter_labels(&labels, Some("zzz")).is_empty());
+    }
+
+    fn move_filter(app: &App) -> Option<String> {
+        match &app.move_mode {
+            MoveMode::Active { filter, .. } => filter.clone(),
+            MoveMode::Off => None,
+        }
+    }
+
+    #[test]
+    fn move_popup_filters_and_moves_to_match() {
+        let dirs: Vec<_> = (0..3).map(|_| make_maildir_dir()).collect();
+        write_test_email(&dirs[0], "msg1:2,S");
+        let labels = ["Inbox", "Archive", "Junk"].map(String::from);
+        let refs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
+        let mut app = make_app_with_labeled_dirs(&labels, &refs);
+
+        app.handle_key(key(KeyCode::Char('m')));
+        // j/k navigate until '/' starts filtering, then they are typed.
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(move_filter(&app).as_deref(), Some("j"));
+        let screen = render_screen(&mut app, 100, 12).join("\n");
+        assert!(screen.contains("Move to /j_"), "got:\n{screen}");
+        // Only the sidebar entry remains; the popup hides non-matches.
+        assert_eq!(screen.matches("Archive").count(), 1, "got:\n{screen}");
+
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.move_mode, MoveMode::Off));
+        assert!(dirs[2].join("cur").join("msg1:2,S").exists());
+        for d in &dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn move_popup_esc_clears_filter_then_closes() {
+        let dirs: Vec<_> = (0..2).map(|_| make_maildir_dir()).collect();
+        write_test_email(&dirs[0], "msg1:2,S");
+        let refs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
+        let mut app = make_app_with_dirs(&refs);
+        app.handle_key(key(KeyCode::Char('m')));
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('x')));
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(move_filter(&app).as_deref(), Some(""));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(
+            app.move_mode,
+            MoveMode::Active { filter: None, .. }
+        ));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.move_mode, MoveMode::Off));
+        for d in &dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn move_popup_shows_no_matches() {
+        let dirs: Vec<_> = (0..2).map(|_| make_maildir_dir()).collect();
+        write_test_email(&dirs[0], "msg1:2,S");
+        let refs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
+        let mut app = make_app_with_dirs(&refs);
+        app.handle_key(key(KeyCode::Char('m')));
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('z')));
+        let screen = render_screen(&mut app, 100, 12).join("\n");
+        assert!(screen.contains("No matches"), "got:\n{screen}");
+        // Enter with no match closes the popup without moving.
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.move_mode, MoveMode::Off));
+        for d in &dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }

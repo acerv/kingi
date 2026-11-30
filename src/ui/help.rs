@@ -289,12 +289,20 @@ impl HelpView {
             ("Esc", "Back to editor"),
         ];
 
+        let move_keys = vec![
+            ("j/k/↑/↓", "Select mailbox (↑/↓ while filtering)"),
+            ("/", "Filter mailboxes by name"),
+            ("Enter", "Move"),
+            ("Esc", "Clear filter / close"),
+        ];
+
         let global_keys = vec![("Ctrl+N/Ctrl+P", "Next / previous tab"), ("?", "Help")];
 
         vec![
             ("Thread list", thread_keys),
             ("Email tab", email_keys),
             ("Compose", compose_keys),
+            ("Move dialog", move_keys),
             ("Global", global_keys),
         ]
     }
@@ -512,6 +520,7 @@ mod tests {
         assert!(text.contains("Thread list"), "missing Thread list");
         assert!(text.contains("Email tab"), "missing Email tab");
         assert!(text.contains("Compose"), "missing Compose");
+        assert!(text.contains("Move dialog"), "missing Move dialog");
         assert!(text.contains("Global"), "missing Global");
     }
 
