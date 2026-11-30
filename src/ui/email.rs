@@ -30,6 +30,8 @@ pub struct EmailView {
     body_rows_width: u16,
     scroll: u16,
     raw_body: String,
+    /// URLs found in the body, used to turn visible links into hyperlinks.
+    urls: Vec<String>,
     crypto_status: CryptoStatus,
     attachments: Vec<Attachment>,
     attachment_selected: Option<usize>,
@@ -94,6 +96,7 @@ impl EmailView {
             raw_body.clone()
         };
         let body_lines = highlight_body(&display_body);
+        let urls = extract_urls(&raw_body);
         let subject = if email.subject.is_empty() {
             "(no subject)".to_string()
         } else {
@@ -113,6 +116,7 @@ impl EmailView {
             body_lines,
             scroll: 0,
             raw_body,
+            urls,
             crypto_status,
             attachments,
             attachment_selected: None,
@@ -334,6 +338,7 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
     view.scroll = view.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
 
     frame.render_widget(body.scroll((view.scroll, 0)), body_area);
+    apply_hyperlinks(frame.buffer_mut(), body_area, &view.urls);
     crate::ui::utils::render_scrollbar(
         frame,
         chunks[1],
@@ -622,7 +627,116 @@ fn highlight_line_owned(raw: String, in_diff: bool) -> Line<'static> {
     } else {
         Style::default()
     };
-    Line::from(Span::styled(raw, style))
+    if !URL_RE.is_match(&raw) {
+        return Line::from(Span::styled(raw, style));
+    }
+    // Split out the URLs so they can be underlined.
+    let link = style.add_modifier(Modifier::UNDERLINED);
+    let mut spans = Vec::new();
+    let mut last = 0;
+    for m in URL_RE.find_iter(&raw) {
+        let end = m.start() + trim_url(m.as_str()).len();
+        if m.start() > last {
+            spans.push(Span::styled(raw[last..m.start()].to_string(), style));
+        }
+        spans.push(Span::styled(raw[m.start()..end].to_string(), link));
+        last = end;
+    }
+    if last < raw.len() {
+        spans.push(Span::styled(raw[last..].to_string(), style));
+    }
+    Line::from(spans)
+}
+
+/// `http(s)://` URLs. Control characters are excluded so a link target can
+/// never inject terminal escape sequences.
+static URL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"https?://[^\s<>"'`\x00-\x1f\x7f]+"#).expect("valid URL regex")
+});
+
+/// Drop trailing punctuation that usually ends a sentence rather than the
+/// URL, and a closing parenthesis without a matching opening one.
+fn trim_url(url: &str) -> &str {
+    let mut url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    if url.ends_with(')') && !url.contains('(') {
+        url = &url[..url.len() - 1];
+    }
+    url
+}
+
+/// Unique URLs in `body`, in order of appearance.
+fn extract_urls(body: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for m in URL_RE.find_iter(body) {
+        let url = trim_url(m.as_str());
+        if !urls.iter().any(|u| u == url) {
+            urls.push(url.to_string());
+        }
+    }
+    urls
+}
+
+/// Target of a link whose visible text on one row is `text`: the URL itself,
+/// or the full URL when `text` is the start of a URL wrapped onto the next
+/// row. Ambiguous prefixes are not linked.
+fn resolve_url<'a>(text: &str, urls: &'a [String]) -> Option<&'a str> {
+    if let Some(url) = urls.iter().find(|u| *u == text) {
+        return Some(url);
+    }
+    let mut matches = urls.iter().filter(|u| u.starts_with(text));
+    match (matches.next(), matches.next()) {
+        (Some(url), None) => Some(url),
+        _ => None,
+    }
+}
+
+/// Turn the URLs visible in `area` into OSC 8 hyperlinks, so they can be
+/// opened even when wrapped. The first cell of each link holds the escape
+/// sequences and the whole link text, with a forced width so the buffer
+/// diff skips the cells it covers.
+fn apply_hyperlinks(
+    buf: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    urls: &[String],
+) {
+    use ratatui::buffer::CellDiffOption;
+    if urls.is_empty() {
+        return;
+    }
+    let mut row = String::new();
+    let mut starts: Vec<usize> = Vec::with_capacity(area.width as usize + 1);
+    for y in area.top()..area.bottom() {
+        row.clear();
+        starts.clear();
+        for x in area.left()..area.right() {
+            starts.push(row.len());
+            row.push_str(buf[(x, y)].symbol());
+        }
+        starts.push(row.len());
+        if !row.contains("http") {
+            continue;
+        }
+        // `row` is a copy of the cells, so the buffer can be updated while
+        // iterating over the matches.
+        for m in URL_RE.find_iter(&row) {
+            let text = trim_url(m.as_str());
+            let Some(target) = resolve_url(text, urls) else {
+                continue;
+            };
+            let (Ok(first), Ok(end)) = (
+                starts.binary_search(&m.start()),
+                starts.binary_search(&(m.start() + text.len())),
+            ) else {
+                continue;
+            };
+            let Some(width) = std::num::NonZeroU16::new((end - first) as u16) else {
+                continue;
+            };
+            buf[(area.x + first as u16, y)]
+                .set_symbol(&format!("\x1b]8;;{target}\x1b\\{text}\x1b]8;;\x1b\\"))
+                .set_diff_option(CellDiffOption::ForcedWidth(width));
+        }
+    }
 }
 
 /// Wrap `value` after `label` into lines of `value_width` characters,
@@ -673,6 +787,7 @@ impl EmailView {
             body_rows_width: 0,
             scroll: 0,
             raw_body: String::new(),
+            urls: Vec::new(),
             crypto_status: CryptoStatus::None,
             attachments: Vec::new(),
             attachment_selected: None,
@@ -1271,6 +1386,119 @@ mod tests {
         let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "Body"));
         let content = rendered_lines(&mut view, 80, 20).join("\n");
         assert!(!content.contains("Cc "), "got:\n{content}");
+    }
+
+    // ── links ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn trim_url_drops_sentence_punctuation() {
+        assert_eq!(trim_url("https://a.org/x."), "https://a.org/x");
+        assert_eq!(trim_url("https://a.org/x),"), "https://a.org/x");
+        assert_eq!(trim_url("https://a.org/f(x)"), "https://a.org/f(x)");
+    }
+
+    #[test]
+    fn extract_urls_dedups_in_order() {
+        let body = "see https://b.org and http://a.org/p?q=1.\nagain https://b.org";
+        assert_eq!(extract_urls(body), ["https://b.org", "http://a.org/p?q=1"]);
+    }
+
+    #[test]
+    fn url_regex_excludes_control_characters() {
+        let urls = extract_urls("https://evil.org/\x1b]8;;x");
+        assert_eq!(urls, ["https://evil.org/"]);
+    }
+
+    #[test]
+    fn resolve_url_exact_prefix_and_ambiguous() {
+        let urls = vec![
+            "https://lore.kernel.org/all/123".to_string(),
+            "https://lore.kernel.org/all/456".to_string(),
+        ];
+        assert_eq!(
+            resolve_url("https://lore.kernel.org/all/123", &urls),
+            Some("https://lore.kernel.org/all/123")
+        );
+        assert_eq!(
+            resolve_url("https://lore.kernel.org/all/4", &urls),
+            Some("https://lore.kernel.org/all/456")
+        );
+        assert_eq!(resolve_url("https://lore.kernel.org/all/", &urls), None);
+        assert_eq!(resolve_url("https://other.org", &urls), None);
+    }
+
+    #[test]
+    fn highlight_underlines_urls_keeping_line_style() {
+        let lines = highlight_body("> see https://a.org/x. ok\n");
+        let spans = &lines[0].spans;
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[1].content, "https://a.org/x");
+        assert!(spans[1].style.add_modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(spans[1].style.fg, Some(Color::Blue));
+        assert_eq!(spans[2].content, ". ok");
+    }
+
+    /// Render `view` and return the frame buffer (not the backend's), which
+    /// holds the hyperlink cells as built.
+    fn frame_buffer(view: &mut EmailView, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), view))
+            .unwrap()
+            .buffer
+            .clone()
+    }
+
+    fn hyperlink_cells(buf: &ratatui::buffer::Buffer) -> Vec<(String, u16)> {
+        use ratatui::buffer::CellDiffOption;
+        buf.content()
+            .iter()
+            .filter_map(|c| match c.diff_option {
+                CellDiffOption::ForcedWidth(w) => Some((c.symbol().to_string(), w.get())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn draw_turns_urls_into_hyperlinks() {
+        let dir = temp_dir();
+        let url = "https://lore.kernel.org/ltp/abc";
+        let mut view = make_view(
+            &dir,
+            &full_email("a@x.com", "b@x.com", "", "Hi", &format!("Link: {url}.")),
+        );
+        let links = hyperlink_cells(&frame_buffer(&mut view, 80, 20));
+        assert_eq!(
+            links,
+            [(
+                format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\"),
+                url.len() as u16
+            )]
+        );
+    }
+
+    #[test]
+    fn draw_links_wrapped_url_start_to_full_target() {
+        let dir = temp_dir();
+        let url = format!("https://example.org/{}", "x".repeat(60));
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", &url));
+        let links = hyperlink_cells(&frame_buffer(&mut view, 40, 20));
+        assert_eq!(links.len(), 1);
+        assert!(
+            links[0]
+                .0
+                .starts_with(&format!("\x1b]8;;{url}\x1b\\https://"))
+        );
+        assert_eq!(links[0].1, 37);
+    }
+
+    #[test]
+    fn draw_without_urls_has_no_hyperlinks() {
+        let dir = temp_dir();
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "plain"));
+        assert!(hyperlink_cells(&frame_buffer(&mut view, 80, 20)).is_empty());
     }
 
     // ── preview ─────────────────────────────────────────────────────────────
