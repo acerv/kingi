@@ -669,10 +669,11 @@ fn highlight_line_owned(raw: String, in_diff: bool) -> Line<'static> {
     Line::from(spans)
 }
 
-/// `http(s)://` URLs. Control characters are excluded so a link target can
-/// never inject terminal escape sequences.
+/// `http(s)://` URLs. Control characters (C0, DEL and C1, which some
+/// terminals treat as escape sequence delimiters) are excluded so a link
+/// target can never inject terminal escape sequences.
 static URL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r#"https?://[^\s<>"'`\x00-\x1f\x7f]+"#).expect("valid URL regex")
+    regex::Regex::new(r#"https?://[^\s<>"'`\p{Cc}]+"#).expect("valid URL regex")
 });
 
 /// Drop trailing punctuation that usually ends a sentence rather than the
@@ -1428,6 +1429,10 @@ mod tests {
     fn url_regex_excludes_control_characters() {
         let urls = extract_urls("https://evil.org/\x1b]8;;x");
         assert_eq!(urls, ["https://evil.org/"]);
+        // C1 OSC (U+009D) and ST (U+009C), plus DEL.
+        let urls =
+            extract_urls("https://a.org/\u{9d}8;;x https://b.org/\u{9c}y https://c.org/\x7fz");
+        assert_eq!(urls, ["https://a.org/", "https://b.org/", "https://c.org/"]);
     }
 
     #[test]
