@@ -157,6 +157,10 @@ pub struct Editor {
     attachment_path: Option<HeaderField>,
     path_matches: Vec<String>,
     path_selected: Option<usize>,
+    /// Hash of the draft text when the editor was opened.
+    initial_hash: u64,
+    /// Whether attachments were added or removed since opening.
+    attachments_changed: bool,
 }
 
 impl Editor {
@@ -185,7 +189,7 @@ impl Editor {
             .map(|i| content.lines().skip(i + 1).collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
 
-        Self {
+        let mut editor = Self {
             to: HeaderField::new("To", &to),
             cc: HeaderField::new("Cc", &cc),
             subject: HeaderField::new("Subject", &subject),
@@ -200,7 +204,23 @@ impl Editor {
             attachment_path: None,
             path_matches: Vec::new(),
             path_selected: None,
-        }
+            initial_hash: 0,
+            attachments_changed: false,
+        };
+        editor.initial_hash = editor.text_hash();
+        editor
+    }
+
+    fn text_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.text().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether the draft differs from its content when the editor was opened.
+    pub fn is_modified(&self) -> bool {
+        self.attachments_changed || self.text_hash() != self.initial_hash
     }
 
     pub fn title(&self) -> &str {
@@ -241,6 +261,7 @@ impl Editor {
                     let path = expand_path(input);
                     if key.code == KeyCode::Enter && !path.is_dir() {
                         self.attachments.push(Attachment::from_file(&path)?);
+                        self.attachments_changed = true;
                         self.attachment_selected = Some(self.attachments.len() - 1);
                         self.attachment_path = None;
                     } else if key.code == KeyCode::Enter && !input.ends_with('/') {
@@ -265,6 +286,7 @@ impl Editor {
                 KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
                 KeyCode::Char('d') | KeyCode::Delete if !self.attachments.is_empty() => {
                     self.attachments.remove(*selected);
+                    self.attachments_changed = true;
                     *selected = (*selected).min(self.attachments.len().saturating_sub(1));
                 }
                 KeyCode::Char('a') => {
@@ -805,6 +827,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_editor_is_not_modified() {
+        let ed = Editor::new("To: a@x.com\nSubject: Hi\n--- body ---\nBody");
+        assert!(!ed.is_modified());
+    }
+
+    #[test]
+    fn editing_marks_modified_and_reverting_clears_it() {
+        let mut ed = Editor::new("To: a@x.com\nSubject: Hi\n--- body ---\nBody");
+        ed.on_key(key(KeyCode::Char('x')));
+        assert!(ed.is_modified());
+        ed.on_key(key(KeyCode::Backspace));
+        assert!(!ed.is_modified());
+    }
+
     fn make_editor(draft: &str) -> Editor {
         Editor::new(draft)
     }
@@ -849,6 +886,7 @@ mod tests {
         ed.attachment_key(key(KeyCode::Enter)).unwrap();
         assert!(ed.attachment_path.is_none());
         assert_eq!(ed.attachments[0].name, "report ü.pdf");
+        assert!(ed.is_modified());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(ed.draft().attachments[0].data, [0, 1, 255]);
         ed.attachment_key(key(KeyCode::Char('a'))).unwrap();

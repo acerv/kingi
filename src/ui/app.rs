@@ -2876,4 +2876,34 @@ mod tests {
         let line = status_line(&mut app);
         assert!(line.contains("✘ sync: offline"), "got: {line:?}");
     }
+
+    // ── tab bar ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn tab_bar_shows_icons_without_separator_line() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_tab(&mut app, "Hello");
+        let screen = render_screen(&mut app, 100, 10);
+        assert!(screen[0].contains("≡ Kingi"), "got: {:?}", screen[0]);
+        assert!(screen[0].contains("✉ Hello"), "got: {:?}", screen[0]);
+        assert!(!screen[1].starts_with("────"), "got: {:?}", screen[1]);
+    }
+
+    #[test]
+    fn tab_bar_marks_modified_compose_tab() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        let ed = Editor::new("To: a@x.com\nSubject: Draft\n--- body ---\nBody");
+        app.tabs
+            .push(Tab::Compose(Box::new(ed), ComposeKind::New, 0));
+        app.current_tab = 1;
+        let screen = render_screen(&mut app, 100, 10);
+        assert!(screen[0].contains("✎ Draft"), "got: {:?}", screen[0]);
+        assert!(!screen[0].contains('●'), "got: {:?}", screen[0]);
+
+        if let Some(Tab::Compose(ed, _, _)) = app.tabs.get_mut(0) {
+            ed.on_key(key(KeyCode::Char('x')));
+        }
+        let screen = render_screen(&mut app, 100, 10);
+        assert!(screen[0].contains("✎ Draft ●"), "got: {:?}", screen[0]);
+    }
 }

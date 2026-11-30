@@ -43,48 +43,37 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
-            Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
         .split(area);
 
-    let titles: Vec<String> = std::iter::once("Kingi".to_string())
-        .chain(app.tabs.iter().map(|tab| match tab {
-            Tab::Email(ev, _) => utils::truncate_string(ev.subject(), 20),
-            Tab::Compose(ed, _, _) => {
-                let t = ed.title();
-                if t.is_empty() {
-                    "Compose".to_string()
-                } else {
-                    utils::truncate_string(t, 20)
-                }
-            }
-        }))
-        .map(|s| format!(" {s} "))
+    let titles: Vec<Line> = std::iter::once(Line::from(" ≡ Kingi "))
+        .chain(app.tabs.iter().map(tab_title))
         .collect();
-
     let tab_bar = Tabs::new(titles)
         .select(app.current_tab)
-        .style(Style::default().fg(Color::DarkGray))
+        .style(Style::default().bg(utils::BAR_BG).fg(Color::Gray))
         .highlight_style(
             Style::default()
-                .fg(Color::Yellow)
+                .bg(Color::Blue)
+                .fg(Color::Black)
                 .add_modifier(Modifier::BOLD),
-        );
+        )
+        .divider("")
+        .padding("", "");
     frame.render_widget(tab_bar, chunks[0]);
-    frame.render_widget(Block::default().borders(Borders::TOP), chunks[1]);
 
     if app.current_tab == 0 {
-        draw_main(frame, chunks[2], app);
+        draw_main(frame, chunks[1], app);
     } else if let Some(tab) = app.tabs.get_mut(app.current_tab.saturating_sub(1)) {
         match tab {
-            Tab::Email(ev, _) => email::draw(frame, chunks[2], ev),
-            Tab::Compose(ed, _, _) => editor::draw(frame, chunks[2], ed),
+            Tab::Email(ev, _) => email::draw(frame, chunks[1], ev),
+            Tab::Compose(ed, _, _) => editor::draw(frame, chunks[1], ed),
         }
     }
 
-    draw_statusbar(frame, chunks[3], app);
+    draw_statusbar(frame, chunks[2], app);
     draw_move_popup(frame, app);
     draw_send_popup(frame, app);
     draw_error_popup(frame, app);
@@ -92,6 +81,30 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     if let Some(ref mut hv) = app.help {
         hv.draw(frame, area);
     }
+}
+
+/// Title of an email or compose tab: icon, truncated subject and, for
+/// compose tabs with unsaved changes, a `●` marker.
+fn tab_title(tab: &Tab) -> Line<'static> {
+    let (icon, title, modified) = match tab {
+        Tab::Email(ev, _) => ("✉", ev.subject(), false),
+        Tab::Compose(ed, _, _) => {
+            let t = ed.title();
+            (
+                "✎",
+                if t.is_empty() { "Compose" } else { t },
+                ed.is_modified(),
+            )
+        }
+    };
+    let mut spans = vec![Span::raw(format!(
+        " {icon} {} ",
+        utils::truncate_string(title, 20)
+    ))];
+    if modified {
+        spans.push(Span::styled("● ", Style::default().fg(Color::Yellow)));
+    }
+    Line::from(spans)
 }
 
 pub fn sidebar_row_for_mailbox(accounts: &[config::Account], target_mb: usize) -> Option<usize> {
@@ -379,8 +392,9 @@ fn draw_statusbar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: 
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(0), Constraint::Length(right.width() as u16)])
         .split(area);
-    frame.render_widget(Paragraph::new(Line::from(left)), chunks[0]);
-    frame.render_widget(Paragraph::new(right), chunks[1]);
+    let bar = Style::default().bg(utils::BAR_BG);
+    frame.render_widget(Paragraph::new(Line::from(left)).style(bar), chunks[0]);
+    frame.render_widget(Paragraph::new(right).style(bar), chunks[1]);
 }
 
 fn draw_move_popup(frame: &mut ratatui::Frame, app: &App) {

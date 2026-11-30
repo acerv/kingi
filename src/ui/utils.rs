@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andrea Cervesato <andrea.cervesato@suse.com>
+use ratatui::style::Color;
+
+/// Background of the selected row in lists.
+pub const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
+/// Background of the tab bar and status bar.
+pub const BAR_BG: Color = Color::Rgb(26, 27, 38);
 
 /// Fit a string into exactly `width` chars: pad with spaces if shorter, or
 /// truncate with `…` if longer.

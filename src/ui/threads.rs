@@ -385,8 +385,6 @@ const DATE_W: usize = 11;
 const UNREAD_W: usize = 2;
 /// Below this width the date column is hidden.
 const DATE_MIN_WIDTH: usize = 70;
-/// Selected row background.
-const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
 /// Dimmed foreground for merged / superseded patches.
 const DIM_FG: Color = Color::Rgb(86, 95, 137);
 
@@ -526,7 +524,7 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
         ..area
     };
     let widget = List::new(items)
-        .highlight_style(Style::default().bg(SELECTION_BG))
+        .highlight_style(Style::default().bg(utils::SELECTION_BG))
         .highlight_symbol(Span::styled("▌", Style::default().fg(Color::Cyan)))
         .highlight_spacing(HighlightSpacing::Always);
     frame.render_stateful_widget(widget, list_area, &mut visible_state);
