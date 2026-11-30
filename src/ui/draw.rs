@@ -163,8 +163,45 @@ pub fn mailbox_for_sidebar_row(accounts: &[config::Account], row: usize) -> Opti
     None
 }
 
+/// Block with a top border and `title`, used to separate and label the
+/// panes of the main view. The active pane is drawn in the accent color.
+fn pane_block(title: Line<'static>, active: bool) -> Block<'static> {
+    let (border, title_style) = if active {
+        (
+            Style::default().fg(Color::Cyan),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (
+            Style::default().fg(Color::DarkGray),
+            Style::default().fg(Color::Gray),
+        )
+    };
+    Block::default()
+        .borders(Borders::TOP)
+        .border_style(border)
+        .title(title.patch_style(title_style))
+}
+
+/// Title of the thread list: mailbox label and unread count.
+fn thread_list_title(label: &str, unread: usize) -> Line<'static> {
+    let mut spans = vec![Span::raw(format!(" {label} "))];
+    if unread > 0 {
+        spans.push(Span::styled(
+            format!("· {unread} unread "),
+            Style::default().fg(Color::Green),
+        ));
+    }
+    Line::from(spans)
+}
+
 pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
-    let items = sidebar_items(&app.config.accounts, &app.maildirs, &app.threads);
+    // Counting unread emails walks the whole mailbox: do it once per frame
+    // for both the sidebar and the thread list title.
+    let unread: Vec<usize> = app.maildirs.iter().map(Maildir::unread_count).collect();
+    let items = sidebar_items(&app.config.accounts, &unread, &app.threads);
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -172,7 +209,6 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
             Constraint::Min(0),
         ])
         .split(area);
-    app.hit.sidebar = chunks[0];
     let (list_area, preview_area) = if app.show_preview {
         let split =
             Layout::vertical([Constraint::Percentage(40), Constraint::Min(5)]).split(chunks[1]);
@@ -180,18 +216,48 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
     } else {
         (chunks[1], ratatui::layout::Rect::default())
     };
-    app.hit.threads = list_area;
-    app.hit.preview = preview_area;
 
+    // The sidebar's top border joins the thread list's with a `┬`.
+    let sidebar_block = pane_block(Line::from(" Mailboxes "), false)
+        .borders(Borders::TOP | Borders::RIGHT)
+        .border_set(ratatui::symbols::border::Set {
+            top_right: "┬",
+            ..ratatui::symbols::border::PLAIN
+        });
+    let sidebar_inner = sidebar_block.inner(chunks[0]);
+    frame.render_widget(sidebar_block, chunks[0]);
+    app.hit.sidebar = sidebar_inner;
     app.sidebar_state.select(sidebar_row_for_mailbox(
         &app.config.accounts,
         app.current_mb,
     ));
-    draw_sidebar(frame, chunks[0], &mut app.sidebar_state, items);
+    draw_sidebar(frame, sidebar_inner, &mut app.sidebar_state, items);
 
-    if let Some(tv) = app.threads.get_mut(app.current_mb) {
-        threads::draw(frame, list_area, tv);
+    let label = app
+        .mailboxes
+        .get(app.current_mb)
+        .map_or("", |m| m.label.as_str());
+    let mut list_block = pane_block(
+        thread_list_title(label, unread.get(app.current_mb).copied().unwrap_or(0)),
+        true,
+    );
+    if let Some((pos, total)) = app.threads.get(app.current_mb).and_then(|tv| tv.position()) {
+        list_block = list_block.title_top(
+            Line::styled(
+                format!(" {pos}/{total} "),
+                Style::default().fg(Color::DarkGray),
+            )
+            .right_aligned(),
+        );
     }
+    let list_inner = list_block.inner(list_area);
+    frame.render_widget(list_block, list_area);
+    app.hit.threads = list_inner;
+    if let Some(tv) = app.threads.get_mut(app.current_mb) {
+        threads::draw(frame, list_inner, tv);
+    }
+
+    app.hit.preview = preview_area;
     if app.show_preview {
         draw_preview(frame, preview_area, app);
     }
@@ -200,9 +266,7 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
 /// Draw the preview of the selected email below the thread list.
 fn draw_preview(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
     app.refresh_preview();
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(Style::default().fg(Color::DarkGray));
+    let block = pane_block(Line::from(" Preview "), false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     match &mut app.preview {
@@ -232,7 +296,7 @@ fn sidebar_width(items: &[ListItem]) -> u16 {
 /// mailboxes with unread counts and active filter markers.
 pub fn sidebar_items(
     accounts: &[config::Account],
-    maildirs: &[Maildir],
+    unread: &[usize],
     threads: &[threads::ThreadsView],
 ) -> Vec<ListItem<'static>> {
     let mut items: Vec<ListItem> = Vec::new();
@@ -255,11 +319,7 @@ pub fn sidebar_items(
         for m in &acct.mailboxes {
             let i = mb_idx;
             mb_idx += 1;
-            let unread = maildirs
-                .get(i)
-                .or_else(|| maildirs.iter().find(|md| md.path() == m.path))
-                .map(|md| md.unread_count())
-                .unwrap_or(0);
+            let unread = unread.get(i).copied().unwrap_or(0);
             let tv = threads.get(i);
             let (text, style) = if unread > 0 {
                 (
@@ -297,11 +357,6 @@ pub fn draw_sidebar(
     }
 
     let widget = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::RIGHT)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        )
         .highlight_style(
             Style::default()
                 .bg(utils::SELECTION_BG)
@@ -343,23 +398,10 @@ fn push_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
     spans.push(Span::styled(text, style));
 }
 
-/// Segments describing the current mailbox and its active filters.
-fn mailbox_segments(app: &App) -> Vec<Span<'static>> {
+/// Segments describing the active filters of the current mailbox.
+fn filter_segments(app: &App) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mb = app.current_mb;
-    if let (Some(m), Some(&acct)) = (app.mailboxes.get(mb), app.mb_accounts.get(mb)) {
-        let name = app
-            .config
-            .accounts
-            .get(acct)
-            .map_or("", |a| a.name.as_str());
-        push_segment(
-            &mut spans,
-            format!("{name} › {}", m.label),
-            Style::default().add_modifier(Modifier::BOLD),
-        );
-    }
-
     let chip = Style::default().fg(Color::Yellow);
     if let Some(tv) = app.threads.get(mb) {
         if tv.is_unread_only() {
@@ -393,7 +435,7 @@ fn mailbox_segments(app: &App) -> Vec<Span<'static>> {
     spans
 }
 
-/// Right-aligned segments: background activity, position and help hint.
+/// Right-aligned segments: background activity and help hint.
 fn right_segments(app: &App, millis: u128) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let activity = Style::default().fg(Color::Cyan);
@@ -414,15 +456,6 @@ fn right_segments(app: &App, millis: u128) -> Vec<Span<'static>> {
             &mut spans,
             format!("✘ {}", utils::truncate_string(err, 40)),
             Style::default().fg(Color::Red),
-        );
-    }
-    if app.current_tab == 0
-        && let Some((pos, total)) = app.threads.get(app.current_mb).and_then(|tv| tv.position())
-    {
-        push_segment(
-            &mut spans,
-            format!("{pos}/{total}"),
-            Style::default().fg(Color::DarkGray),
         );
     }
     push_segment(
@@ -466,7 +499,7 @@ fn draw_statusbar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: 
             Style::default().add_modifier(Modifier::REVERSED),
         ));
     } else if app.current_tab == 0 {
-        left.extend(mailbox_segments(app));
+        left.extend(filter_segments(app));
     }
 
     let right = Line::from(right_segments(app, millis));

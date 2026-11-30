@@ -2453,7 +2453,8 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                let items = draw::sidebar_items(&accounts, maildirs, &[]);
+                let unread: Vec<usize> = maildirs.iter().map(Maildir::unread_count).collect();
+                let items = draw::sidebar_items(&accounts, &unread, &[]);
                 draw::draw_sidebar(frame, ratatui::layout::Rect::new(0, 0, w, h), state, items);
             })
             .unwrap();
@@ -3067,12 +3068,29 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_shows_normal_mode_and_mailbox() {
+    fn status_bar_shows_normal_mode() {
         let mut app = make_app(vec![mb("Inbox", "/inbox")]);
         let line = status_line(&mut app);
         assert!(line.starts_with(" NORMAL "), "got: {line:?}");
-        assert!(line.contains("default › Inbox"), "got: {line:?}");
         assert!(line.trim_end().ends_with("? help"), "got: {line:?}");
+    }
+
+    #[test]
+    fn panes_have_titles_with_mailbox_and_position() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.threads[0] = ThreadsView::new(make_threads(&["a", "b", "c"]));
+        app.threads[0].next_email(1);
+        let title = render_screen(&mut app, 100, 10).swap_remove(1);
+        assert!(title.contains("Mailboxes"), "got: {title:?}");
+        assert!(title.contains("┬"), "got: {title:?}");
+        assert!(title.contains(" Inbox "), "got: {title:?}");
+        assert!(title.trim_end().ends_with("2/3"), "got: {title:?}");
+        // The status bar no longer repeats them.
+        let line = status_line(&mut app);
+        assert!(
+            !line.contains("Inbox") && !line.contains("2/3"),
+            "got: {line:?}"
+        );
     }
 
     #[test]
@@ -3094,14 +3112,13 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_shows_filters_and_position() {
+    fn status_bar_shows_filters() {
         let mut app = make_app(vec![mb("Inbox", "/inbox")]);
         app.threads[0] = ThreadsView::new(make_threads(&["a", "b", "c"]));
         app.threads[0].toggle_unread();
         app.threads[0].next_email(1);
         let line = status_line(&mut app);
-        assert!(line.contains("│ unread"), "got: {line:?}");
-        assert!(line.contains("2/3"), "got: {line:?}");
+        assert!(line.contains("NORMAL  unread"), "got: {line:?}");
     }
 
     #[test]
