@@ -1,11 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andrea Cervesato <andrea.cervesato@suse.com>
-use ratatui::style::Color;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 /// Background of the selected row in lists.
 pub const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
+/// Muted foreground for de-emphasized text (merged patches, old quotes).
+pub const DIM_FG: Color = Color::Rgb(86, 95, 137);
 /// Background of the tab bar and status bar.
 pub const BAR_BG: Color = Color::Rgb(26, 27, 38);
+
+/// Draw a vertical scrollbar on the right edge of `area` for a view showing
+/// `height` of `total` rows starting at `offset`. Nothing is drawn when all
+/// rows fit.
+pub fn render_scrollbar(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    total: usize,
+    height: usize,
+    offset: usize,
+) {
+    if total <= height {
+        return;
+    }
+    let mut state = ScrollbarState::new(total - height + 1)
+        .viewport_content_length(height)
+        .position(offset);
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some("│"))
+        .track_style(Style::default().fg(Color::DarkGray))
+        .thumb_symbol("┃")
+        .thumb_style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(scrollbar, area, &mut state);
+}
 
 /// Fit a string into exactly `width` chars: pad with spaces if shorter, or
 /// truncate with `…` if longer.

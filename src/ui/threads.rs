@@ -6,10 +6,7 @@ use crate::ui::utils;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{
-        HighlightSpacing, List, ListItem, ListState, Scrollbar, ScrollbarOrientation,
-        ScrollbarState,
-    },
+    widgets::{HighlightSpacing, List, ListItem, ListState},
 };
 use regex::{Regex, RegexBuilder};
 use std::rc::Rc;
@@ -385,8 +382,6 @@ const DATE_W: usize = 11;
 const UNREAD_W: usize = 2;
 /// Below this width the date column is hidden.
 const DATE_MIN_WIDTH: usize = 70;
-/// Dimmed foreground for merged / superseded patches.
-const DIM_FG: Color = Color::Rgb(86, 95, 137);
 
 /// Column widths of a thread row, adapted to the available width.
 #[derive(Debug, PartialEq)]
@@ -431,7 +426,7 @@ fn build_row_item(row: &Row, cols: &Columns) -> ListItem<'static> {
     } else if flagged {
         text_style = text_style.fg(Color::Red);
     } else if row.superseded || row.status == crate::ui::markers::PatchStatus::Merged {
-        text_style = text_style.fg(DIM_FG);
+        text_style = text_style.fg(utils::DIM_FG);
     } else if row.status == crate::ui::markers::PatchStatus::Reviewed {
         text_style = text_style.fg(Color::Yellow);
     }
@@ -529,19 +524,7 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
         .highlight_spacing(HighlightSpacing::Always);
     frame.render_stateful_widget(widget, list_area, &mut visible_state);
 
-    if total > height {
-        let mut sb_state = ScrollbarState::new(total - height + 1)
-            .viewport_content_length(height)
-            .position(offset);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None)
-            .track_symbol(Some("│"))
-            .track_style(Style::default().fg(Color::DarkGray))
-            .thumb_symbol("┃")
-            .thumb_style(Style::default().fg(Color::Gray));
-        frame.render_stateful_widget(scrollbar, area, &mut sb_state);
-    }
+    utils::render_scrollbar(frame, area, total, height, offset);
 }
 
 pub(crate) fn version_of(subject: &str) -> (u32, String) {

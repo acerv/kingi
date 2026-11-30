@@ -18,7 +18,7 @@ cargo install --path .
 ## Features
 
 - Threaded email list with tree connectors, reply counts and adaptive columns
-- Diff/patch syntax highlighting in email bodies
+- Diff/patch syntax highlighting and nested quote coloring in email bodies
 - Reply, reply-all with quoting, forward, built-in Vim-style compose editor
 - Drafts and Trash mailboxes (auto-created if not configured)
 - Read/unread tracking, flagging, live search, unread-only filter

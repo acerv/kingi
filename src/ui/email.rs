@@ -24,6 +24,10 @@ pub struct EmailView {
     cc: Vec<Address>,
     date: String,
     body_lines: Vec<Line<'static>>,
+    /// Number of screen rows the body takes once wrapped; updated on draw.
+    body_rows: usize,
+    /// Width `body_rows` was computed for, to skip re-wrapping each frame.
+    body_rows_width: u16,
     scroll: u16,
     raw_body: String,
     crypto_status: CryptoStatus,
@@ -77,6 +81,8 @@ impl EmailView {
             to,
             cc,
             date,
+            body_rows: body_lines.len(),
+            body_rows_width: 0,
             body_lines,
             scroll: 0,
             raw_body,
@@ -97,8 +103,12 @@ impl EmailView {
     }
 
     pub fn scroll_down(&mut self, steps: u16) {
-        let max = self.body_lines.len().saturating_sub(1) as u16;
+        let max = self.max_scroll();
         self.scroll = self.scroll.saturating_add(steps).min(max);
+    }
+
+    fn max_scroll(&self) -> u16 {
+        self.body_rows.saturating_sub(1).min(u16::MAX as usize) as u16
     }
 
     pub fn first_line(&mut self) {
@@ -106,9 +116,7 @@ impl EmailView {
     }
 
     pub fn last_line(&mut self) {
-        self.scroll = self
-            .scroll
-            .saturating_add(self.body_lines.len().saturating_sub(1) as u16);
+        self.scroll = self.max_scroll();
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -268,25 +276,82 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
         )));
     }
 
-    let header = Paragraph::new(header_text).block(Block::default().borders(Borders::BOTTOM));
+    let header = Paragraph::new(header_text).block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::default().fg(Color::DarkGray)),
+    );
     frame.render_widget(header, chunks[0]);
 
-    // Calculate viewport height
-    let body_height = chunks[1].height as usize;
-    let max_scroll = view.body_lines.len().saturating_sub(body_height) as u16;
+    // Keep a one column margin on the left and room for the scrollbar on
+    // the right, and cap the text width so long lines stay readable.
+    let body_area = ratatui::layout::Rect {
+        x: chunks[1].x + 1,
+        width: chunks[1].width.saturating_sub(2).min(BODY_MAX_WIDTH),
+        ..chunks[1]
+    };
+    let body = Paragraph::new(borrow_lines(&view.body_lines)).wrap(Wrap { trim: false });
+    if view.body_rows_width != body_area.width {
+        view.body_rows = body.line_count(body_area.width);
+        view.body_rows_width = body_area.width;
+    }
 
-    // Clamp scroll so last line stays at bottom when content fits
-    view.scroll = view.scroll.min(max_scroll);
+    // Clamp scroll so the last row stays at the bottom.
+    let body_height = body_area.height as usize;
+    let max_scroll = view.body_rows.saturating_sub(body_height);
+    view.scroll = view.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
 
-    let body = Paragraph::new(view.body_lines.to_vec())
-        .block(Block::default().borders(Borders::NONE))
-        .wrap(Wrap { trim: false })
-        .scroll((view.scroll, 0));
-    frame.render_widget(body, chunks[1]);
+    frame.render_widget(body.scroll((view.scroll, 0)), body_area);
+    crate::ui::utils::render_scrollbar(
+        frame,
+        chunks[1],
+        view.body_rows,
+        body_height,
+        view.scroll as usize,
+    );
     view.draw_attachments(frame);
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Maximum body text width: 100 columns plus the diff `+`/`-` marker, so
+/// patches following the kernel line limit are not wrapped.
+const BODY_MAX_WIDTH: u16 = 101;
+
+/// Borrow `lines` without copying their text, so a redraw does not clone
+/// the whole body.
+fn borrow_lines<'a>(lines: &'a [Line<'static>]) -> Vec<Line<'a>> {
+    lines
+        .iter()
+        .map(|line| {
+            Line::from(
+                line.spans
+                    .iter()
+                    .map(|s| Span::styled(s.content.as_ref(), s.style))
+                    .collect::<Vec<_>>(),
+            )
+            .style(line.style)
+        })
+        .collect()
+}
+
+/// Number of quote markers (`>`) at the start of `line`, allowing spaces
+/// between them, e.g. `> > text` and `>> text` are both depth 2.
+fn quote_depth(line: &str) -> usize {
+    line.chars()
+        .take_while(|&c| c == '>' || c == ' ')
+        .filter(|&c| c == '>')
+        .count()
+}
+
+/// Style for a quoted line: deeper quotes are progressively dimmer.
+fn quote_style(depth: usize) -> Style {
+    match depth {
+        1 => Style::default().fg(Color::Blue),
+        2 => Style::default().fg(crate::ui::utils::DIM_FG),
+        _ => Style::default().fg(Color::DarkGray),
+    }
+}
 
 /// Try to decrypt or verify PGP content, falling back to the plain body.
 ///
@@ -376,39 +441,53 @@ fn extract_body(msg: &mail_parser::Message) -> String {
     }
 }
 
-/// Build a status line for the crypto status, if any.
-fn crypto_status_line(status: &CryptoStatus) -> Option<Line<'static>> {
-    match status {
-        CryptoStatus::None => None,
-        CryptoStatus::Decrypted => Some(Line::from(Span::styled(
-            "[Decrypted]",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ))),
-        CryptoStatus::Signed(vr) => Some(verify_line("[Signed", vr)),
-        CryptoStatus::DecryptedAndSigned(vr) => Some(verify_line("[Decrypted + Signed", vr)),
-        CryptoStatus::DecryptFailed(err) => Some(Line::from(Span::styled(
-            format!("[Decryption failed: {err}]"),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ))),
-        CryptoStatus::VerifyFailed(err) => Some(Line::from(Span::styled(
-            format!("[Verification failed: {err}]"),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ))),
+/// A colored badge such as ` ✔ signed `.
+fn badge(text: &str, bg: Color) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::default()
+            .bg(bg)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+/// Badge describing a signature verification result, plus the signer.
+fn signature_spans(vr: &VerifyResult) -> Vec<Span<'static>> {
+    match vr {
+        VerifyResult::Good { signer } => vec![
+            badge("✔ signed", Color::Green),
+            Span::styled(format!(" {signer}"), Style::default().fg(Color::Green)),
+        ],
+        VerifyResult::Bad { signer } => vec![
+            badge("✘ bad signature", Color::Red),
+            Span::styled(format!(" {signer}"), Style::default().fg(Color::Red)),
+        ],
+        VerifyResult::Unknown => vec![badge("? unknown signer", Color::Yellow)],
     }
 }
 
-fn verify_line(prefix: &str, vr: &VerifyResult) -> Line<'static> {
-    let (text, color) = match vr {
-        VerifyResult::Good { signer } => (format!("{prefix}: {signer}]"), Color::Green),
-        VerifyResult::Bad { signer } => (format!("{prefix}: BAD {signer}]"), Color::Red),
-        VerifyResult::Unknown => (format!("{prefix}: unknown signer]"), Color::Yellow),
+/// Build a line of badges for the crypto status, if any.
+fn crypto_status_line(status: &CryptoStatus) -> Option<Line<'static>> {
+    let failure = |label: &str, err: &str| {
+        vec![
+            badge(label, Color::Red),
+            Span::styled(format!(" {err}"), Style::default().fg(Color::Red)),
+        ]
     };
-    Line::from(Span::styled(
-        text,
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
-    ))
+    let spans = match status {
+        CryptoStatus::None => return None,
+        CryptoStatus::Decrypted => vec![badge("⚷ decrypted", Color::Green)],
+        CryptoStatus::Signed(vr) => signature_spans(vr),
+        CryptoStatus::DecryptedAndSigned(vr) => {
+            let mut spans = vec![badge("⚷ decrypted", Color::Green), Span::raw(" ")];
+            spans.extend(signature_spans(vr));
+            spans
+        }
+        CryptoStatus::DecryptFailed(err) => failure("✘ decryption failed", err),
+        CryptoStatus::VerifyFailed(err) => failure("✘ verification failed", err),
+    };
+    Some(Line::from(spans))
 }
 
 /// Parse a `mail_parser` address header into a list of `Address` values.
@@ -504,7 +583,7 @@ fn highlight_line_owned(raw: String, in_diff: bool) -> Line<'static> {
     } else if raw.starts_with('+') && in_diff {
         Style::default().fg(Color::Green)
     } else if raw.starts_with('>') {
-        Style::default().fg(Color::Blue)
+        quote_style(quote_depth(&raw))
     } else {
         Style::default()
     };
@@ -547,6 +626,8 @@ impl EmailView {
             cc: Vec::new(),
             date: String::new(),
             body_lines: Vec::new(),
+            body_rows: 0,
+            body_rows_width: 0,
             scroll: 0,
             raw_body: String::new(),
             crypto_status: CryptoStatus::None,
@@ -982,6 +1063,112 @@ mod tests {
         let lines = highlight_body(body);
         assert_eq!(line_fg(&lines[0]), Some(Color::Blue), "> quote");
         assert_eq!(line_fg(&lines[1]), None, "- outside diff");
+    }
+
+    #[test]
+    fn quote_depth_counts_markers() {
+        assert_eq!(quote_depth("plain"), 0);
+        assert_eq!(quote_depth("> one"), 1);
+        assert_eq!(quote_depth(">> two"), 2);
+        assert_eq!(quote_depth("> > two"), 2);
+        assert_eq!(quote_depth(">>> > four"), 4);
+        assert_eq!(quote_depth("> a > b"), 1);
+    }
+
+    #[test]
+    fn highlight_nested_quotes_get_dimmer() {
+        let lines = highlight_body("> one\n>> two\n> > two\n>>> three\n");
+        assert_eq!(line_fg(&lines[0]), Some(Color::Blue));
+        assert_eq!(line_fg(&lines[1]), Some(crate::ui::utils::DIM_FG));
+        assert_eq!(line_fg(&lines[2]), Some(crate::ui::utils::DIM_FG));
+        assert_eq!(line_fg(&lines[3]), Some(Color::DarkGray));
+    }
+
+    // ── crypto badges ───────────────────────────────────────────────────────
+
+    fn line_text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn crypto_status_none_has_no_line() {
+        assert!(crypto_status_line(&CryptoStatus::None).is_none());
+    }
+
+    #[test]
+    fn crypto_status_good_signature_badge() {
+        let status = CryptoStatus::Signed(VerifyResult::Good {
+            signer: "Alice".to_string(),
+        });
+        let line = crypto_status_line(&status).unwrap();
+        assert_eq!(line_text(&line), " ✔ signed  Alice");
+        assert_eq!(line.spans[0].style.bg, Some(Color::Green));
+    }
+
+    #[test]
+    fn crypto_status_decrypted_and_bad_signature_badges() {
+        let status = CryptoStatus::DecryptedAndSigned(VerifyResult::Bad {
+            signer: "Mallory".to_string(),
+        });
+        let line = crypto_status_line(&status).unwrap();
+        assert_eq!(line_text(&line), " ⚷ decrypted   ✘ bad signature  Mallory");
+        assert_eq!(line.spans[2].style.bg, Some(Color::Red));
+    }
+
+    #[test]
+    fn crypto_status_failure_shows_error() {
+        let status = CryptoStatus::DecryptFailed("no key".to_string());
+        let line = crypto_status_line(&status).unwrap();
+        assert_eq!(line_text(&line), " ✘ decryption failed  no key");
+    }
+
+    // ── body layout ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn draw_caps_body_width() {
+        let dir = temp_dir();
+        let long = "x".repeat(300);
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", &long));
+        let lines = rendered_lines(&mut view, 200, 20);
+        let row = lines.iter().find(|l| l.contains("xxxx")).unwrap();
+        assert_eq!(
+            row.trim_end(),
+            format!(" {}", "x".repeat(BODY_MAX_WIDTH as usize))
+        );
+    }
+
+    #[test]
+    fn last_line_reaches_end_of_wrapped_body() {
+        let dir = temp_dir();
+        // Three logical lines that wrap into many rows at width 40.
+        let body = format!("{}\n{}\nTHE END", "a ".repeat(200), "b ".repeat(200));
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", &body));
+        rendered_lines(&mut view, 40, 20);
+        assert!(view.body_rows > view.body_lines.len());
+        view.last_line();
+        let lines = rendered_lines(&mut view, 40, 20);
+        assert!(
+            lines.last().unwrap().contains("THE END"),
+            "got:\n{}",
+            lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn draw_shows_scrollbar_for_long_body() {
+        let dir = temp_dir();
+        let body: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", &body));
+        let lines = rendered_lines(&mut view, 80, 20);
+        assert!(
+            lines.iter().any(|l| l.ends_with('┃')),
+            "got:\n{}",
+            lines.join("\n")
+        );
+
+        let mut view = make_view(&dir, &full_email("a@x.com", "b@x.com", "", "Hi", "short"));
+        let lines = rendered_lines(&mut view, 80, 20);
+        assert!(!lines.iter().any(|l| l.ends_with('┃')));
     }
 
     // ── extract_body ────────────────────────────────────────────────────────
