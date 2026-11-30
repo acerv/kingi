@@ -4,6 +4,8 @@ use crate::core::address::Address;
 use crate::core::config::Smtp;
 use crate::ui::compose::Draft;
 use anyhow::anyhow;
+use std::sync::mpsc;
+use std::time::Instant;
 
 #[derive(Clone, PartialEq)]
 pub enum SendAction {
@@ -24,18 +26,53 @@ impl SendAction {
 
 const SMTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-pub fn send_message(smtp: &Smtp, draft: &Draft) -> anyhow::Result<()> {
-    send_message_with_timeout(smtp, draft, SMTP_TIMEOUT)
+/// An email being delivered on a background thread.
+pub struct PendingDelivery {
+    rx: mpsc::Receiver<anyhow::Result<()>>,
+    deadline: Instant,
 }
 
-fn send_message_with_timeout(
+impl PendingDelivery {
+    /// The delivery result once finished, `None` while still in progress.
+    /// A delivery taking longer than its timeout is reported as failed.
+    pub fn poll(&self) -> Option<anyhow::Result<()>> {
+        match self.rx.try_recv() {
+            Ok(res) => Some(res),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(anyhow!("SMTP send error: worker thread terminated")))
+            }
+            Err(mpsc::TryRecvError::Empty) if Instant::now() >= self.deadline => {
+                Some(Err(anyhow!("SMTP send error: connection timed out")))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+
+    /// A delivery that already finished with `res`.
+    #[cfg(test)]
+    pub fn finished(res: anyhow::Result<()>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        tx.send(res).unwrap();
+        Self {
+            rx,
+            deadline: Instant::now() + SMTP_TIMEOUT,
+        }
+    }
+}
+
+/// Build the message for `draft` and start delivering it in the
+/// background. Errors building the message are returned right away.
+pub fn start_send(smtp: &Smtp, draft: &Draft) -> anyhow::Result<PendingDelivery> {
+    start_send_with_timeout(smtp, draft, SMTP_TIMEOUT)
+}
+
+fn start_send_with_timeout(
     smtp: &Smtp,
     draft: &Draft,
     timeout: std::time::Duration,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PendingDelivery> {
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::{SmtpTransport, Transport};
-    use std::sync::mpsc;
 
     let from = Address::new(smtp.name.as_deref().unwrap_or(""), &smtp.username);
     let email = draft.build_message(&from.full(), false)?;
@@ -63,15 +100,10 @@ fn send_message_with_timeout(
         let _ = tx.send(res);
     });
 
-    match rx.recv_timeout(timeout) {
-        Ok(res) => res,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            Err(anyhow!("SMTP send error: connection timed out"))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(anyhow!("SMTP send error: worker thread terminated"))
-        }
-    }
+    Ok(PendingDelivery {
+        rx,
+        deadline: Instant::now() + timeout,
+    })
 }
 
 #[cfg(test)]
@@ -80,8 +112,42 @@ mod tests {
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
+    fn wait(delivery: &PendingDelivery) -> anyhow::Result<()> {
+        let start = Instant::now();
+        loop {
+            if let Some(res) = delivery.poll() {
+                return res;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "delivery never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn smtp(port: u16) -> Smtp {
+        Smtp {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "me@example.com".to_string(),
+            name: None,
+            password: "secret".to_string(),
+        }
+    }
+
+    fn draft() -> Draft {
+        Draft::parse("To: bob@example.com\nSubject: Hi\n--- body ---\nHello")
+    }
+
     #[test]
-    fn send_message_times_out_when_connection_stalls() {
+    fn start_send_reports_build_errors_immediately() {
+        let draft = Draft::parse("To: \nSubject: Hi\n--- body ---\nHello");
+        assert!(start_send(&smtp(1), &draft).is_err());
+    }
+
+    #[test]
+    fn delivery_times_out_when_connection_stalls() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -91,26 +157,31 @@ mod tests {
             std::thread::sleep(Duration::from_secs(2));
         });
 
-        let smtp = Smtp {
-            host: "127.0.0.1".to_string(),
-            port,
-            username: "me@example.com".to_string(),
-            name: None,
-            password: "secret".to_string(),
-        };
-        let draft = Draft::parse("To: bob@example.com\nSubject: Hi\n--- body ---\nHello");
-
         let start = Instant::now();
-        let err = send_message_with_timeout(&smtp, &draft, Duration::from_millis(150)).unwrap_err();
+        let delivery =
+            start_send_with_timeout(&smtp(port), &draft(), Duration::from_millis(150)).unwrap();
+        // Starting the delivery does not wait for the server.
+        assert!(start.elapsed() < Duration::from_millis(100));
+        let err = wait(&delivery).unwrap_err();
         assert!(
             start.elapsed() < Duration::from_secs(1),
-            "send_message took too long: {:?}",
+            "delivery took too long: {:?}",
             start.elapsed()
         );
         assert!(
             err.to_string().contains("SMTP send error"),
             "unexpected error: {err:#}"
         );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn delivery_fails_when_connection_closes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || drop(listener.accept()));
+        let delivery = start_send(&smtp(port), &draft()).unwrap();
+        assert!(wait(&delivery).is_err());
         let _ = server.join();
     }
 }

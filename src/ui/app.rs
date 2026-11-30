@@ -9,7 +9,7 @@ use crate::ui::draw;
 use crate::ui::editor::Editor;
 use crate::ui::email::EmailView;
 use crate::ui::help::{HelpAction, HelpView};
-use crate::ui::send::{SendAction, send_message};
+use crate::ui::send::{self, PendingDelivery, SendAction};
 use crate::ui::terminal;
 use crate::ui::threads::ThreadsView;
 use crate::ui::utils;
@@ -119,6 +119,16 @@ pub(super) enum Tab {
     Compose(Box<Editor>, ComposeKind, usize),
 }
 
+/// A message being sent in the background. Its compose tab is kept here
+/// and restored if delivery fails, so the draft is never lost.
+pub(super) struct PendingSend {
+    delivery: PendingDelivery,
+    tab: Tab,
+    /// Message-ID of the email replied to or forwarded, and whether it was
+    /// forwarded, to flag it once sent.
+    origin: Option<(String, bool)>,
+}
+
 pub(super) struct PendingSync {
     pub(super) rx: mpsc::Receiver<Option<String>>,
     pub(super) is_manual: bool,
@@ -137,7 +147,9 @@ pub struct App {
     pub(super) current_mb: usize,
     pending_sync: Option<PendingSync>,
     pub(super) sync_error: Option<String>,
-    sending: bool,
+    pending_sends: Vec<PendingSend>,
+    /// Quit was requested while messages were still being sent.
+    quit_requested: bool,
     pub(super) search: SearchMode,
     pub(super) sender_search: SearchMode,
     pub(super) last_search: LastSearch,
@@ -223,7 +235,8 @@ impl App {
             current_mb: 0,
             pending_sync: None,
             sync_error: None,
-            sending: false,
+            pending_sends: Vec::new(),
+            quit_requested: false,
             search: SearchMode::Off,
             sender_search: SearchMode::Off,
             last_search: LastSearch::Subject,
@@ -264,6 +277,11 @@ impl App {
                 self.trigger_sync(false);
             }
 
+            self.poll_sends();
+            if self.quit_requested && !self.is_sending() {
+                break;
+            }
+
             self.expire_toast();
             let mut terminal = self.terminal.take().unwrap();
             terminal.draw(|frame| draw::draw(frame, self))?;
@@ -272,7 +290,7 @@ impl App {
             if event::poll(self.poll_timeout())? {
                 match event::read()? {
                     Event::Key(key) if key.kind == event::KeyEventKind::Press => {
-                        if !self.handle_key(key) {
+                        if !self.handle_key(key) && !self.request_quit() {
                             break;
                         }
                     }
@@ -360,10 +378,55 @@ impl App {
         true
     }
 
+    /// Handle a quit request: quit right away (returns `false`) unless
+    /// messages are still being sent, in which case quitting is deferred
+    /// until they finish.
+    fn request_quit(&mut self) -> bool {
+        if !self.is_sending() {
+            return false;
+        }
+        self.quit_requested = true;
+        self.notify("Quitting once sending finishes…");
+        true
+    }
+
+    /// Finish the background deliveries that completed.
+    fn poll_sends(&mut self) {
+        let mut i = 0;
+        while i < self.pending_sends.len() {
+            match self.pending_sends[i].delivery.poll() {
+                Some(res) => {
+                    let pending = self.pending_sends.remove(i);
+                    self.finish_send(pending, res);
+                }
+                None => i += 1,
+            }
+        }
+    }
+
+    /// On success flag the original email; on failure reopen the compose
+    /// tab with the error, and cancel a pending quit so it can be retried.
+    fn finish_send(&mut self, pending: PendingSend, res: anyhow::Result<()>) {
+        if let Err(err) = res {
+            self.tabs.push(pending.tab);
+            self.current_tab = self.tabs.len();
+            self.status_error = Some(format!("{err:#}"));
+            self.quit_requested = false;
+            return;
+        }
+        self.notify("Message sent");
+        if let Some((id, is_fwd)) = pending.origin {
+            let flag = if is_fwd { Flag::Passed } else { Flag::Replied };
+            if let Some(thread) = self.maildirs.iter().find_map(|md| md.find_by_id(&id)) {
+                thread.parent.mark(flag);
+            }
+        }
+    }
+
     /// How long to wait for input before redrawing: short while the spinner
     /// animates, and no longer than the remaining toast lifetime.
     fn poll_timeout(&self) -> Duration {
-        let timeout = if self.is_syncing() {
+        let timeout = if self.is_syncing() || self.is_sending() {
             SPINNER_TICK
         } else {
             Duration::from_secs(POLLING_TIME)
@@ -861,28 +924,21 @@ impl App {
                 if let Some(ab) = self.address_books.get_mut(acct_idx) {
                     ab.harvest(&addrs);
                 }
-                self.sending = true;
-                if let Some(mut terminal) = self.terminal.take() {
-                    let _ = terminal.draw(|frame| draw::draw(frame, self));
-                    self.terminal = Some(terminal);
-                }
                 let smtp = &self.config.accounts[acct_idx].smtp;
-                let res = send_message(smtp, &draft);
-                self.sending = false;
-                if let Err(err) = res {
-                    self.status_error = Some(format!("{err:#}"));
-                    return;
-                }
-                self.notify("Message sent");
-                if let Some((id, is_fwd)) = kind_id {
-                    let flag = if is_fwd { Flag::Passed } else { Flag::Replied };
-                    for md in &self.maildirs {
-                        if let Some(thread) = md.find_by_id(&id) {
-                            thread.parent.mark(flag);
-                            break;
+                match send::start_send(smtp, &draft) {
+                    // The message could not be built: keep editing.
+                    Err(err) => self.status_error = Some(format!("{err:#}")),
+                    Ok(delivery) => {
+                        if let Some(tab) = self.take_current_tab() {
+                            self.pending_sends.push(PendingSend {
+                                delivery,
+                                tab,
+                                origin: kind_id,
+                            });
                         }
                     }
                 }
+                return;
             }
             SendAction::SaveDraft => {
                 let drafts_idx = self
@@ -1194,7 +1250,7 @@ impl App {
     }
 
     pub fn is_sending(&self) -> bool {
-        self.sending
+        !self.pending_sends.is_empty()
     }
 
     fn trigger_sync(&mut self, is_manual: bool) {
@@ -1300,14 +1356,20 @@ impl App {
     }
 
     fn close_current_tab(&mut self) {
+        self.take_current_tab();
+    }
+
+    /// Remove the current tab and return it. The Kingi tab cannot be removed.
+    fn take_current_tab(&mut self) -> Option<Tab> {
         if self.current_tab == 0 {
-            return; // Kingi tab cannot be closed
+            return None;
         }
-        self.tabs.remove(self.current_tab.saturating_sub(1));
+        let tab = self.tabs.remove(self.current_tab - 1);
         if self.current_tab >= self.tab_count() {
-            self.current_tab = self.current_tab.saturating_sub(1);
+            self.current_tab -= 1;
         }
         // else: current_tab now points to the next tab
+        Some(tab)
     }
 
     fn account_signature(&self, acct_idx: usize) -> Option<String> {
@@ -2007,7 +2069,8 @@ mod tests {
             current_mb: 0,
             pending_sync: None,
             sync_error: None,
-            sending: false,
+            pending_sends: Vec::new(),
+            quit_requested: false,
             search: SearchMode::Off,
             sender_search: SearchMode::Off,
             last_search: LastSearch::Subject,
@@ -3573,5 +3636,86 @@ mod tests {
         let t = app.hit.threads;
         app.handle_mouse(click(t.x + 1, t.y));
         assert_eq!(app.focus, Pane::List);
+    }
+
+    // ── background sending ───────────────────────────────────────────────────
+
+    fn push_compose(app: &mut App, draft: &str) {
+        app.tabs.push(Tab::Compose(
+            Box::new(Editor::new(draft)),
+            ComposeKind::Reply("a:2,S".to_string()),
+            0,
+        ));
+        app.current_tab = app.tabs.len();
+    }
+
+    fn pending(app: &mut App, res: anyhow::Result<()>) {
+        let tab = app.take_current_tab().unwrap();
+        app.pending_sends.push(PendingSend {
+            delivery: PendingDelivery::finished(res),
+            tab,
+            origin: Some(("a:2,S".to_string(), false)),
+        });
+    }
+
+    #[test]
+    fn send_moves_compose_tab_out_while_delivering() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.config.accounts[0].smtp.host = "127.0.0.1".to_string();
+        app.config.accounts[0].smtp.port = 1;
+        app.config.accounts[0].smtp.username = "me@x.com".to_string();
+        push_compose(&mut app, "To: bob@x.com\nSubject: Hi\n--- body ---\nHello");
+        app.execute_send_action(&SendAction::Send);
+        // The UI is free right away; the editor waits in the pending send.
+        assert!(app.tabs.is_empty());
+        assert_eq!(app.current_tab, 0);
+        assert!(app.is_sending());
+        assert_eq!(app.poll_timeout(), SPINNER_TICK);
+    }
+
+    #[test]
+    fn successful_send_flags_original_and_notifies() {
+        let dir = make_maildir_dir();
+        write_test_email(&dir, "a:2,S");
+        let mut app = make_app_with_dirs(&[&dir]);
+        push_compose(&mut app, "To: bob@x.com\nSubject: Re\n--- body ---\nHello");
+        pending(&mut app, Ok(()));
+        app.poll_sends();
+        assert!(!app.is_sending());
+        assert!(app.tabs.is_empty());
+        assert_eq!(app.toast.as_ref().unwrap().message, "Message sent");
+        let thread = app.maildirs[0].find_by_id("a:2,S").unwrap();
+        assert!(thread.parent.has_mark(Flag::Replied));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_send_restores_compose_tab_and_cancels_quit() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_compose(
+            &mut app,
+            "To: bob@x.com\nSubject: Keep me\n--- body ---\nHello",
+        );
+        pending(&mut app, Err(anyhow::anyhow!("SMTP send error: refused")));
+        assert!(app.request_quit(), "quit must wait for the pending send");
+        assert!(app.quit_requested);
+        app.poll_sends();
+        assert!(!app.quit_requested);
+        assert_eq!(app.current_tab, 1);
+        let Some(Tab::Compose(ed, _, _)) = app.tabs.first() else {
+            panic!("compose tab not restored");
+        };
+        assert_eq!(ed.title(), "Keep me");
+        assert_eq!(
+            app.status_error.as_deref(),
+            Some("SMTP send error: refused")
+        );
+    }
+
+    #[test]
+    fn quit_is_immediate_without_pending_sends() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        assert!(!app.request_quit());
+        assert!(!app.quit_requested);
     }
 }

@@ -27,7 +27,7 @@ cargo install --path .
 - Optional preview pane below the thread list
 - Move emails or entire threads between mailboxes, with a filterable target list
 - Short confirmation toasts for moves, deletes, sends and drafts
-- SMTP sending via STARTTLS
+- SMTP sending via STARTTLS in the background (a failed send reopens the draft)
 - Periodic background sync via a configurable shell command (e.g. `mbsync`)
 - Quick reply templates bound to number keys (`1`-`9`, `0`)
 - GPG decryption and signature verification (PGP/MIME and inline PGP)
