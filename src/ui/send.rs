@@ -34,16 +34,18 @@ pub struct PendingDelivery {
 
 impl PendingDelivery {
     /// The delivery result once finished, `None` while still in progress.
-    /// A delivery taking longer than its timeout is reported as failed.
+    /// A delivery taking longer than its timeout is reported as failed, but
+    /// the server may still accept it, so the error warns against a blind
+    /// resend.
     pub fn poll(&self) -> Option<anyhow::Result<()>> {
         match self.rx.try_recv() {
             Ok(res) => Some(res),
             Err(mpsc::TryRecvError::Disconnected) => {
                 Some(Err(anyhow!("SMTP send error: worker thread terminated")))
             }
-            Err(mpsc::TryRecvError::Empty) if Instant::now() >= self.deadline => {
-                Some(Err(anyhow!("SMTP send error: connection timed out")))
-            }
+            Err(mpsc::TryRecvError::Empty) if Instant::now() >= self.deadline => Some(Err(
+                anyhow!("SMTP send error: timed out, the message may still have been sent"),
+            )),
             Err(mpsc::TryRecvError::Empty) => None,
         }
     }
@@ -173,6 +175,18 @@ mod tests {
             "unexpected error: {err:#}"
         );
         let _ = server.join();
+    }
+
+    #[test]
+    fn expired_delivery_warns_it_may_have_been_sent() {
+        let (tx, rx) = mpsc::channel();
+        let delivery = PendingDelivery {
+            rx,
+            deadline: Instant::now(),
+        };
+        let err = delivery.poll().unwrap().unwrap_err();
+        assert!(err.to_string().contains("may still have been sent"));
+        drop(tx);
     }
 
     #[test]
