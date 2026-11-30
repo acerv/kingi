@@ -8,7 +8,9 @@ use crate::ui::{editor, email, threads};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, LineGauge, List, ListItem, ListState, Paragraph, Tabs};
+use ratatui::widgets::{
+    Block, Borders, HighlightSpacing, LineGauge, List, ListItem, ListState, Paragraph, Tabs,
+};
 
 pub fn draw_startup(frame: &mut ratatui::Frame, label: &str, current: usize, total: usize) {
     let area = frame.area();
@@ -220,13 +222,18 @@ pub fn draw_sidebar(
     }
 
     let widget = List::new(items)
-        .block(Block::default().borders(Borders::RIGHT))
+        .block(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        )
         .highlight_style(
             Style::default()
-                .fg(Color::Cyan)
+                .bg(utils::SELECTION_BG)
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("> ");
+        .highlight_symbol(Span::styled("▌", Style::default().fg(Color::Cyan)))
+        .highlight_spacing(HighlightSpacing::Always);
 
     frame.render_stateful_widget(widget, area, state);
 }
