@@ -88,6 +88,9 @@ pub struct Maildir {
     lookup: HashMap<String, Rc<EmailThread>>,
     threads: EmailThreadList,
     sort_order: SortOrder,
+    /// Cached `(flags generation, unread count)`; cleared when emails are
+    /// inserted or removed, stale once any email's flags change.
+    unread_cache: std::cell::Cell<Option<(u64, usize)>>,
 }
 
 impl Maildir {
@@ -169,6 +172,7 @@ impl Maildir {
         // Step 4: register this message.
         self.lookup
             .insert(thread.parent.message_id.clone(), thread.clone());
+        self.unread_cache.set(None);
         true
     }
 
@@ -216,11 +220,23 @@ impl Maildir {
     }
 
     /// Count the number of unread emails across all threads in this mailbox.
+    ///
+    /// The count is cached, so redrawing without changes does not walk the
+    /// whole mailbox.
     pub fn unread_count(&self) -> usize {
-        self.lookup
+        let generation = crate::core::thread::flags_generation();
+        if let Some((cached_gen, count)) = self.unread_cache.get()
+            && cached_gen == generation
+        {
+            return count;
+        }
+        let count = self
+            .lookup
             .values()
             .filter(|t| t.parent.is_unread())
-            .count()
+            .count();
+        self.unread_cache.set(Some((generation, count)));
+        count
     }
 
     /// Remove the thread node whose on-disk path matches `path` from the tree,
@@ -235,6 +251,7 @@ impl Maildir {
         for id in removed_ids {
             self.lookup.remove(&id);
         }
+        self.unread_cache.set(None);
     }
 
     /// Remove the thread whose root email has the given `message_id` from both
@@ -473,6 +490,51 @@ mod tests {
         let path = dir.join(subdir).join(name);
         std::fs::write(&path, content).unwrap();
         path
+    }
+
+    // ── unread_count cache ─────────────────────────────────────────────────────
+
+    const DATE: &str = "Mon, 01 Jan 2024 00:00:00 +0000";
+
+    #[test]
+    fn unread_count_follows_flag_changes() {
+        let dir = make_maildir();
+        write_msg(&dir, "new", "a", &email_content("a@x", None, DATE));
+        write_msg(&dir, "new", "b", &email_content("b@x", None, DATE));
+        let maildir = Maildir::new(dir.to_str().unwrap()).unwrap();
+        assert_eq!(maildir.unread_count(), 2);
+        // Cached value is reused while nothing changes.
+        assert_eq!(maildir.unread_count(), 2);
+
+        maildir
+            .find_by_id("a@x")
+            .unwrap()
+            .parent
+            .mark(crate::core::thread::Flag::Seen);
+        assert_eq!(maildir.unread_count(), 1);
+        maildir
+            .find_by_id("a@x")
+            .unwrap()
+            .parent
+            .mark(crate::core::thread::Flag::Unseen);
+        assert_eq!(maildir.unread_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unread_count_follows_insert_and_remove() {
+        let dir = make_maildir();
+        write_msg(&dir, "new", "a", &email_content("a@x", None, DATE));
+        let mut maildir = Maildir::new(dir.to_str().unwrap()).unwrap();
+        assert_eq!(maildir.unread_count(), 1);
+
+        write_msg(&dir, "new", "b", &email_content("b@x", None, DATE));
+        maildir.sync();
+        assert_eq!(maildir.unread_count(), 2);
+
+        maildir.remove_by_id("a@x");
+        assert_eq!(maildir.unread_count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── Maildir::default ───────────────────────────────────────────────────────

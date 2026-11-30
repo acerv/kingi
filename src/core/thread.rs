@@ -38,6 +38,15 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+/// Bumped every time an email file is renamed (its flags changed), so
+/// callers can cache values derived from flags, such as unread counts.
+static FLAGS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Current flags generation; changes whenever any email's flags change.
+pub fn flags_generation() -> u64 {
+    FLAGS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Suffix used for Message-IDs synthesized by kingi for emails lacking one.
 const SYNTHETIC_ID_DOMAIN: &str = "@kingi.invalid";
 
@@ -214,7 +223,7 @@ impl Email {
 
         let dest = cur_dir.join(&new_name);
         if std::fs::rename(&path, &dest).is_ok() {
-            *self.path.borrow_mut() = dest;
+            self.set_path(dest);
         }
     }
 
@@ -267,8 +276,14 @@ impl Email {
 
         let dest = dir.join(&new_name);
         if std::fs::rename(&path, &dest).is_ok() {
-            *self.path.borrow_mut() = dest;
+            self.set_path(dest);
         }
+    }
+
+    /// Update the on-disk path after a rename and invalidate flag caches.
+    fn set_path(&self, dest: PathBuf) {
+        *self.path.borrow_mut() = dest;
+        FLAGS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Convenience: returns `true` when email should be considered unread.
