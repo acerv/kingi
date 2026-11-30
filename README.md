@@ -33,6 +33,7 @@ cargo install --path .
 - GPG decryption and signature verification (PGP/MIME and inline PGP)
 - List received attachments and save them to disk
 - Send file attachments with filesystem path completion
+- Optional Nerd Font icons
 - Optional mouse support: click tabs, mailboxes and emails, scroll with the wheel
 
 ## Configuration
@@ -110,6 +111,18 @@ startup, add to the global `config.toml`:
 preview = true
 ```
 
+### Nerd Font icons
+
+The UI uses plain Unicode symbols that work with any font. If your
+terminal uses a [Nerd Font](https://www.nerdfonts.com/) (preferably a
+"Mono" variant, so glyphs stay one column wide), switch to its icons in
+the global `config.toml`:
+
+```toml
+[ui]
+nerd_fonts = true
+```
+
 ### Mouse
 
 Mouse support is off by default, because capturing the mouse disables the
@@ -143,8 +156,8 @@ Then press `1` on any email to reply with that text.
 
 Kingi automatically detects and decrypts PGP-encrypted emails and verifies
 PGP-signed emails when opened. Both PGP/MIME (RFC 3156) and inline PGP
-formats are supported. Encrypted emails are marked with a `⚷` icon in the
-thread list.
+formats are supported. Encrypted emails are marked with a `⚷` icon (a lock
+with Nerd Font icons) in the thread list.
 
 A working `gpg-agent` is required for passphrase handling. To override the
 GPG binary path:

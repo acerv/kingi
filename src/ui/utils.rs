@@ -3,6 +3,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Background of the selected row in lists.
 pub const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
@@ -10,6 +11,73 @@ pub const SELECTION_BG: Color = Color::Rgb(41, 46, 66);
 pub const DIM_FG: Color = Color::Rgb(86, 95, 137);
 /// Background of the tab bar and status bar.
 pub const BAR_BG: Color = Color::Rgb(26, 27, 38);
+
+/// Symbols used across the UI. Every icon is one column wide.
+pub struct Icons {
+    pub unread: &'static str,
+    pub encrypted: &'static str,
+    pub flagged: &'static str,
+    pub replied: &'static str,
+    pub forwarded: &'static str,
+    pub home: &'static str,
+    pub email: &'static str,
+    pub compose: &'static str,
+    pub modified: &'static str,
+    pub ok: &'static str,
+    pub error: &'static str,
+}
+
+/// Plain Unicode symbols, available in any font.
+const UNICODE_ICONS: Icons = Icons {
+    unread: "●",
+    encrypted: "⚷",
+    flagged: "★",
+    replied: "↩",
+    forwarded: "→",
+    home: "≡",
+    email: "✉",
+    compose: "✎",
+    modified: "●",
+    ok: "✔",
+    error: "✘",
+};
+
+/// Nerd Font (Font Awesome) glyphs.
+const NERD_ICONS: Icons = Icons {
+    unread: "\u{f111}",    // fa-circle
+    encrypted: "\u{f023}", // fa-lock
+    flagged: "\u{f005}",   // fa-star
+    replied: "\u{f112}",   // fa-reply
+    forwarded: "\u{f064}", // fa-share
+    home: "\u{f01c}",      // fa-inbox
+    email: "\u{f0e0}",     // fa-envelope
+    compose: "\u{f040}",   // fa-pencil
+    modified: "\u{f111}",  // fa-circle
+    ok: "\u{f00c}",        // fa-check
+    error: "\u{f00d}",     // fa-times
+};
+
+/// Whether Nerd Font icons are enabled; set once at startup.
+static NERD_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Select the icon set returned by `icons()`.
+pub fn set_nerd_fonts(enabled: bool) {
+    NERD_FONTS.store(enabled, Ordering::Relaxed);
+}
+
+/// The icon set for the given choice.
+pub fn icons_for(nerd_fonts: bool) -> &'static Icons {
+    if nerd_fonts {
+        &NERD_ICONS
+    } else {
+        &UNICODE_ICONS
+    }
+}
+
+/// The icon set selected at startup.
+pub fn icons() -> &'static Icons {
+    icons_for(NERD_FONTS.load(Ordering::Relaxed))
+}
 
 /// Draw a vertical scrollbar on the right edge of `area` for a view showing
 /// `height` of `total` rows starting at `offset`. Nothing is drawn when all
@@ -78,6 +146,38 @@ pub fn truncate_string(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all(i: &Icons) -> [&'static str; 11] {
+        [
+            i.unread,
+            i.encrypted,
+            i.flagged,
+            i.replied,
+            i.forwarded,
+            i.home,
+            i.email,
+            i.compose,
+            i.modified,
+            i.ok,
+            i.error,
+        ]
+    }
+
+    #[test]
+    fn icons_are_single_column() {
+        use ratatui::text::Span;
+        for nerd in [false, true] {
+            for icon in all(icons_for(nerd)) {
+                assert_eq!(Span::raw(icon).width(), 1, "{icon:?} (nerd: {nerd})");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_default_to_unicode() {
+        assert_eq!(icons_for(false).flagged, "★");
+        assert_eq!(icons_for(true).flagged, "\u{f005}");
+    }
 
     #[test]
     fn truncate_string_zero_width_is_empty() {

@@ -402,7 +402,7 @@ impl ThreadsView {
     }
 }
 
-/// Width of the status flags column: `⚷★↩→`.
+/// Width of the status flags column: encrypted, flagged, replied, forwarded.
 const FLAGS_W: usize = 4;
 /// Width of the date column, fits the longest label (`Mar 3 2024`).
 const DATE_W: usize = 11;
@@ -444,6 +444,7 @@ fn flag_span(on: bool, symbol: &'static str, color: Color) -> Span<'static> {
 
 /// Build a single `ListItem` for a thread row.
 fn build_row_item(row: &Row, cols: &Columns) -> ListItem<'static> {
+    let icons = utils::icons();
     let e = &row.thread.parent;
     let unread = e.is_unread();
     let flagged = e.has_mark(Flag::Flagged);
@@ -487,7 +488,7 @@ fn build_row_item(row: &Row, cols: &Columns) -> ListItem<'static> {
         .saturating_sub(prefix_len + subject.chars().count() + count_len);
 
     let mut spans = vec![
-        flag_span(unread, "●", Color::Green),
+        flag_span(unread, icons.unread, Color::Green),
         Span::raw(" "),
         Span::styled(utils::fit_string(e.from.short(), cols.from), text_style),
         Span::raw(" "),
@@ -495,10 +496,10 @@ fn build_row_item(row: &Row, cols: &Columns) -> ListItem<'static> {
         Span::styled(subject, text_style),
         Span::styled(count, Style::default().fg(Color::DarkGray)),
         Span::raw(" ".repeat(pad + 1)),
-        flag_span(e.is_encrypted, "⚷", Color::Magenta),
-        flag_span(flagged, "★", Color::Yellow),
-        flag_span(e.has_mark(Flag::Replied), "↩", Color::Yellow),
-        flag_span(e.has_mark(Flag::Passed), "→", Color::Yellow),
+        flag_span(e.is_encrypted, icons.encrypted, Color::Magenta),
+        flag_span(flagged, icons.flagged, Color::Yellow),
+        flag_span(e.has_mark(Flag::Replied), icons.replied, Color::Yellow),
+        flag_span(e.has_mark(Flag::Passed), icons.forwarded, Color::Yellow),
     ];
     if cols.date > 0 {
         spans.push(Span::raw(" "));

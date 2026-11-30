@@ -67,6 +67,9 @@ pub struct Ui {
     /// Show the preview pane below the thread list at startup.
     #[serde(default)]
     pub preview: bool,
+    /// Use Nerd Font glyphs instead of plain Unicode symbols.
+    #[serde(default)]
+    pub nerd_fonts: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,8 +143,9 @@ const DEFAULT_GLOBAL_CONFIG: &str = "\
 # merged_markers = []
 
 # [ui]
-# mouse   = false
-# preview = false
+# mouse      = false
+# preview    = false
+# nerd_fonts = false
 ";
 
 const DEFAULT_ACCOUNT_CONFIG: &str = "\
@@ -268,6 +272,11 @@ impl Config {
     /// Return whether mouse support is enabled.
     pub fn mouse_enabled(&self) -> bool {
         self.ui.as_ref().is_some_and(|u| u.mouse)
+    }
+
+    /// Return whether Nerd Font icons are enabled.
+    pub fn nerd_fonts_enabled(&self) -> bool {
+        self.ui.as_ref().is_some_and(|u| u.nerd_fonts)
     }
 
     /// Return whether the preview pane is shown at startup.
@@ -586,6 +595,14 @@ password = "pass"
         assert!(!cfg.mouse_enabled());
         let cfg: Config = toml::from_str("[ui]").unwrap();
         assert!(!cfg.mouse_enabled());
+    }
+
+    #[test]
+    fn nerd_fonts_from_ui_section() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.nerd_fonts_enabled());
+        let cfg: Config = toml::from_str("[ui]\nnerd_fonts = true").unwrap();
+        assert!(cfg.nerd_fonts_enabled());
     }
 
     #[test]

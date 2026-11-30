@@ -167,6 +167,7 @@ impl App {
         let clipboard = Clipboard::new().ok();
 
         terminal::set_mouse(config.mouse_enabled());
+        utils::set_nerd_fonts(config.nerd_fonts_enabled());
         terminal::enter_terminal()?;
         let backend = CrosstermBackend::new(io::stdout());
         let mut terminal = Terminal::new(backend)?;

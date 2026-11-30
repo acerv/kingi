@@ -61,7 +61,13 @@ impl EmailView {
                 || gpg::detect_inline_pgp(&body) == Some(InlinePgpType::Encrypted);
             if encrypted {
                 attachments.clear();
-                (ENCRYPTED_PREVIEW.to_string(), CryptoStatus::None)
+                (
+                    format!(
+                        "{} {ENCRYPTED_PREVIEW}",
+                        crate::ui::utils::icons().encrypted
+                    ),
+                    CryptoStatus::None,
+                )
             } else {
                 (body, CryptoStatus::None)
             }
@@ -351,8 +357,8 @@ pub fn draw(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, view: &mut 
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// Body shown in the preview pane for encrypted emails.
-const ENCRYPTED_PREVIEW: &str = "⚷ Encrypted email — press Enter to open and decrypt it.";
+/// Body shown in the preview pane for encrypted emails, after the icon.
+const ENCRYPTED_PREVIEW: &str = "Encrypted email — press Enter to open and decrypt it.";
 
 /// Maximum body text width: 100 columns plus the diff `+`/`-` marker, so
 /// patches following the kernel line limit are not wrapped.
@@ -494,13 +500,14 @@ fn badge(text: &str, bg: Color) -> Span<'static> {
 
 /// Badge describing a signature verification result, plus the signer.
 fn signature_spans(vr: &VerifyResult) -> Vec<Span<'static>> {
+    let icons = crate::ui::utils::icons();
     match vr {
         VerifyResult::Good { signer } => vec![
-            badge("✔ signed", Color::Green),
+            badge(&format!("{} signed", icons.ok), Color::Green),
             Span::styled(format!(" {signer}"), Style::default().fg(Color::Green)),
         ],
         VerifyResult::Bad { signer } => vec![
-            badge("✘ bad signature", Color::Red),
+            badge(&format!("{} bad signature", icons.error), Color::Red),
             Span::styled(format!(" {signer}"), Style::default().fg(Color::Red)),
         ],
         VerifyResult::Unknown => vec![badge("? unknown signer", Color::Yellow)],
@@ -509,23 +516,25 @@ fn signature_spans(vr: &VerifyResult) -> Vec<Span<'static>> {
 
 /// Build a line of badges for the crypto status, if any.
 fn crypto_status_line(status: &CryptoStatus) -> Option<Line<'static>> {
+    let icons = crate::ui::utils::icons();
+    let decrypted = || badge(&format!("{} decrypted", icons.encrypted), Color::Green);
     let failure = |label: &str, err: &str| {
         vec![
-            badge(label, Color::Red),
+            badge(&format!("{} {label}", icons.error), Color::Red),
             Span::styled(format!(" {err}"), Style::default().fg(Color::Red)),
         ]
     };
     let spans = match status {
         CryptoStatus::None => return None,
-        CryptoStatus::Decrypted => vec![badge("⚷ decrypted", Color::Green)],
+        CryptoStatus::Decrypted => vec![decrypted()],
         CryptoStatus::Signed(vr) => signature_spans(vr),
         CryptoStatus::DecryptedAndSigned(vr) => {
-            let mut spans = vec![badge("⚷ decrypted", Color::Green), Span::raw(" ")];
+            let mut spans = vec![decrypted(), Span::raw(" ")];
             spans.extend(signature_spans(vr));
             spans
         }
-        CryptoStatus::DecryptFailed(err) => failure("✘ decryption failed", err),
-        CryptoStatus::VerifyFailed(err) => failure("✘ verification failed", err),
+        CryptoStatus::DecryptFailed(err) => failure("decryption failed", err),
+        CryptoStatus::VerifyFailed(err) => failure("verification failed", err),
     };
     Some(Line::from(spans))
 }
@@ -1527,7 +1536,7 @@ mod tests {
             -----BEGIN PGP MESSAGE-----\r\nabc\r\n-----END PGP MESSAGE-----\r\n--b--\r\n";
         let path = write_email(&dir, "msg", content);
         let view = EmailView::preview(&Email::from_file(&path).unwrap()).unwrap();
-        assert_eq!(view.raw_body(), ENCRYPTED_PREVIEW);
+        assert!(view.raw_body().ends_with(ENCRYPTED_PREVIEW));
         assert!(view.attachments.is_empty());
     }
 
@@ -1541,7 +1550,7 @@ mod tests {
             &full_email("a@x.com", "b@x.com", "", "Hi", body),
         );
         let view = EmailView::preview(&Email::from_file(&path).unwrap()).unwrap();
-        assert_eq!(view.raw_body(), ENCRYPTED_PREVIEW);
+        assert!(view.raw_body().ends_with(ENCRYPTED_PREVIEW));
     }
 
     // ── extract_body ────────────────────────────────────────────────────────

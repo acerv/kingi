@@ -50,7 +50,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(area);
 
-    let titles: Vec<Line> = std::iter::once(Line::from(" ≡ Kingi "))
+    let titles: Vec<Line> = std::iter::once(Line::from(format!(" {} Kingi ", utils::icons().home)))
         .chain(app.tabs.iter().map(tab_title))
         .collect();
     // Titles are drawn back to back (no divider or padding).
@@ -100,11 +100,11 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
 /// compose tabs with unsaved changes, a `●` marker.
 fn tab_title(tab: &Tab) -> Line<'static> {
     let (icon, title, modified) = match tab {
-        Tab::Email(ev, _) => ("✉", ev.subject(), false),
+        Tab::Email(ev, _) => (utils::icons().email, ev.subject(), false),
         Tab::Compose(ed, _, _) => {
             let t = ed.title();
             (
-                "✎",
+                utils::icons().compose,
                 if t.is_empty() { "Compose" } else { t },
                 ed.is_modified(),
             )
@@ -115,7 +115,10 @@ fn tab_title(tab: &Tab) -> Line<'static> {
         utils::truncate_string(title, 20)
     ))];
     if modified {
-        spans.push(Span::styled("● ", Style::default().fg(Color::Yellow)));
+        spans.push(Span::styled(
+            format!("{} ", utils::icons().modified),
+            Style::default().fg(Color::Yellow),
+        ));
     }
     Line::from(spans)
 }
@@ -454,7 +457,11 @@ fn right_segments(app: &App, millis: u128) -> Vec<Span<'static>> {
     } else if let Some(ref err) = app.sync_error {
         push_segment(
             &mut spans,
-            format!("✘ {}", utils::truncate_string(err, 40)),
+            format!(
+                "{} {}",
+                utils::icons().error,
+                utils::truncate_string(err, 40)
+            ),
             Style::default().fg(Color::Red),
         );
     }
@@ -549,7 +556,7 @@ fn draw_toast(frame: &mut ratatui::Frame, app: &App) {
     }
     let line = Line::from(vec![
         Span::styled(
-            " ✔ ",
+            format!(" {} ", utils::icons().ok),
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
