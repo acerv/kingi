@@ -218,76 +218,169 @@ pub fn draw_sidebar(
     frame.render_stateful_widget(widget, area, state);
 }
 
+/// Braille spinner frames for background activity.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// Spinner frame for the given time, advancing every 100 ms.
+fn spinner_frame(millis: u128) -> &'static str {
+    SPINNER[(millis / 100) as usize % SPINNER.len()]
+}
+
+/// Label and color of the mode block at the left of the status bar.
+fn status_mode(app: &App) -> (&'static str, Color) {
+    let typing = matches!(app.search, SearchMode::Typing(_))
+        || matches!(app.sender_search, SearchMode::Typing(_));
+    if typing {
+        return ("SEARCH", Color::Yellow);
+    }
+    match app.current_tab.checked_sub(1).and_then(|i| app.tabs.get(i)) {
+        None => ("NORMAL", Color::Blue),
+        Some(Tab::Email(..)) => ("READ", Color::Green),
+        Some(Tab::Compose(..)) => ("COMPOSE", Color::Magenta),
+    }
+}
+
+/// Append a status segment, preceded by a separator when not the first.
+fn push_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
+    if !spans.is_empty() {
+        spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
+    }
+    spans.push(Span::styled(text, style));
+}
+
+/// Segments describing the current mailbox and its active filters.
+fn mailbox_segments(app: &App) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mb = app.current_mb;
+    if let (Some(m), Some(&acct)) = (app.mailboxes.get(mb), app.mb_accounts.get(mb)) {
+        let name = app
+            .config
+            .accounts
+            .get(acct)
+            .map_or("", |a| a.name.as_str());
+        push_segment(
+            &mut spans,
+            format!("{name} › {}", m.label),
+            Style::default().add_modifier(Modifier::BOLD),
+        );
+    }
+
+    let chip = Style::default().fg(Color::Yellow);
+    if let Some(tv) = app.threads.get(mb) {
+        if tv.is_unread_only() {
+            push_segment(&mut spans, "unread".into(), chip);
+        }
+        if tv.is_flagged_only() {
+            push_segment(&mut spans, "flagged".into(), chip);
+        }
+        if let Some(q) = tv.search() {
+            push_segment(
+                &mut spans,
+                format!("search: {}", utils::truncate_string(q, 30)),
+                chip,
+            );
+        }
+        if let Some(q) = tv.sender_search() {
+            push_segment(
+                &mut spans,
+                format!("from: {}", utils::truncate_string(q, 30)),
+                chip,
+            );
+        }
+    }
+    if app
+        .maildirs
+        .get(mb)
+        .is_some_and(|md| md.sort_order() == SortOrder::Ascending)
+    {
+        push_segment(&mut spans, "sort: asc".into(), chip);
+    }
+    spans
+}
+
+/// Right-aligned segments: background activity, position and help hint.
+fn right_segments(app: &App, millis: u128) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let activity = Style::default().fg(Color::Cyan);
+    if app.is_sending() {
+        push_segment(
+            &mut spans,
+            format!("{} sending", spinner_frame(millis)),
+            activity,
+        );
+    } else if app.is_syncing() {
+        push_segment(
+            &mut spans,
+            format!("{} syncing", spinner_frame(millis)),
+            activity,
+        );
+    } else if let Some(ref err) = app.sync_error {
+        push_segment(
+            &mut spans,
+            format!("✘ {}", utils::truncate_string(err, 40)),
+            Style::default().fg(Color::Red),
+        );
+    }
+    if app.current_tab == 0
+        && let Some((pos, total)) = app.threads.get(app.current_mb).and_then(|tv| tv.position())
+    {
+        push_segment(
+            &mut spans,
+            format!("{pos}/{total}"),
+            Style::default().fg(Color::DarkGray),
+        );
+    }
+    push_segment(
+        &mut spans,
+        "? help".into(),
+        Style::default().fg(Color::DarkGray),
+    );
+    spans.push(Span::raw(" "));
+    spans
+}
+
 fn draw_statusbar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &App) {
-    let widget = if let SearchMode::Typing(input) = &app.search {
-        Paragraph::new(format!(" /{input}_")).style(Style::default().fg(Color::Yellow))
-    } else if let SearchMode::Typing(input) = &app.sender_search {
-        Paragraph::new(format!(" \\{input}_")).style(Style::default().fg(Color::Yellow))
-    } else if app.current_tab == 0 {
-        let mut spans = vec![Span::styled(
-            " r reply  R reply+quote  C compose  / search  j/k↑↓ move  ? help  Q quit",
-            Style::default().fg(Color::DarkGray),
-        )];
-        if let Some(md) = app.maildirs.get(app.current_mb)
-            && md.sort_order() == SortOrder::Ascending
-        {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(
-                "sort: asc",
-                Style::default().fg(Color::Yellow),
-            ));
-        }
-        if let Some(tv) = app.threads.get(app.current_mb) {
-            if let Some(q) = tv.search() {
-                spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-                spans.push(Span::styled(
-                    format!("search: {q}"),
-                    Style::default().fg(Color::Yellow),
-                ));
-            }
-            if let Some(q) = tv.sender_search() {
-                spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-                spans.push(Span::styled(
-                    format!("from: {q}"),
-                    Style::default().fg(Color::Yellow),
-                ));
-            }
-        }
-        if app.is_sending() {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("sending...", Style::default().fg(Color::Cyan)));
-        } else if app.is_syncing() {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("syncing...", Style::default().fg(Color::Cyan)));
-        } else if let Some(ref err) = app.sync_error {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(
-                utils::truncate_string(err, 40),
-                Style::default().fg(Color::Red),
-            ));
-        }
-        Paragraph::new(Line::from(spans))
-    } else {
-        let mut spans = vec![Span::styled(
-            " j/k scroll  J/K email  r reply  R reply+quote  a attachments  q close",
-            Style::default().fg(Color::DarkGray),
-        )];
-        if app.is_sending() {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("sending...", Style::default().fg(Color::Cyan)));
-        } else if app.is_syncing() {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("syncing...", Style::default().fg(Color::Cyan)));
-        } else if let Some(ref err) = app.sync_error {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(
-                utils::truncate_string(err, 40),
-                Style::default().fg(Color::Red),
-            ));
-        }
-        Paragraph::new(Line::from(spans))
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+
+    let (label, color) = status_mode(app);
+    let mut left = vec![
+        Span::styled(
+            format!(" {label} "),
+            Style::default()
+                .bg(color)
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ];
+
+    let typing = match (&app.search, &app.sender_search) {
+        (SearchMode::Typing(input), _) => Some(('/', input)),
+        (_, SearchMode::Typing(input)) => Some(('\\', input)),
+        _ => None,
     };
-    frame.render_widget(widget, area);
+    if let Some((prefix, input)) = typing {
+        left.push(Span::styled(
+            format!("{prefix}{input}"),
+            Style::default().fg(Color::Yellow),
+        ));
+        left.push(Span::styled(
+            " ",
+            Style::default().add_modifier(Modifier::REVERSED),
+        ));
+    } else if app.current_tab == 0 {
+        left.extend(mailbox_segments(app));
+    }
+
+    let right = Line::from(right_segments(app, millis));
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(right.width() as u16)])
+        .split(area);
+    frame.render_widget(Paragraph::new(Line::from(left)), chunks[0]);
+    frame.render_widget(Paragraph::new(right), chunks[1]);
 }
 
 fn draw_move_popup(frame: &mut ratatui::Frame, app: &App) {
@@ -404,5 +497,27 @@ fn draw_error_popup(frame: &mut ratatui::Frame, app: &App) {
             .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, popup_area);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spinner_advances_every_100ms_and_wraps() {
+        assert_eq!(spinner_frame(0), SPINNER[0]);
+        assert_eq!(spinner_frame(99), SPINNER[0]);
+        assert_eq!(spinner_frame(100), SPINNER[1]);
+        assert_eq!(spinner_frame(1000), SPINNER[0]);
+    }
+
+    #[test]
+    fn push_segment_separates_segments() {
+        let mut spans = Vec::new();
+        push_segment(&mut spans, "a".into(), Style::default());
+        push_segment(&mut spans, "b".into(), Style::default());
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "a │ b");
     }
 }

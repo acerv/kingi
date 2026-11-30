@@ -224,6 +224,11 @@ impl ThreadsView {
         self.state.select(Some(self.rows.len().saturating_sub(1)));
     }
 
+    /// Return the 1-based selected row and the number of visible rows.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.state.selected().map(|i| (i + 1, self.rows.len()))
+    }
+
     /// Return the currently highlighted thread, if any.
     pub fn selected(&self) -> Option<Rc<EmailThread>> {
         self.state

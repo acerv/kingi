@@ -21,6 +21,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const POLLING_TIME: u64 = 5;
+/// Redraw interval while a background job runs, to animate the spinner.
+const SPINNER_TICK: Duration = Duration::from_millis(100);
 const MAX_NOTIFICATION_EMAILS: usize = 5;
 const MAX_NOTIFICATION_SUBJECT_LEN: usize = 40;
 
@@ -198,7 +200,12 @@ impl App {
             terminal.draw(|frame| draw::draw(frame, self))?;
             self.terminal = Some(terminal);
 
-            if event::poll(Duration::from_secs(POLLING_TIME))?
+            let timeout = if self.is_syncing() {
+                SPINNER_TICK
+            } else {
+                Duration::from_secs(POLLING_TIME)
+            };
+            if event::poll(timeout)?
                 && let Event::Key(key) = event::read()?
             {
                 if key.kind != event::KeyEventKind::Press {
@@ -2802,5 +2809,71 @@ mod tests {
              User5: Subj 5\n\
              +3 more"
         );
+    }
+
+    // ── status bar ───────────────────────────────────────────────────────────
+
+    fn render_screen(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| draw::draw(frame, app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf.cell((x, y)).map_or(" ", |c| c.symbol()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn status_line(app: &mut App) -> String {
+        render_screen(app, 100, 10).pop().unwrap()
+    }
+
+    #[test]
+    fn status_bar_shows_normal_mode_and_mailbox() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        let line = status_line(&mut app);
+        assert!(line.starts_with(" NORMAL "), "got: {line:?}");
+        assert!(line.contains("default › Inbox"), "got: {line:?}");
+        assert!(line.trim_end().ends_with("? help"), "got: {line:?}");
+    }
+
+    #[test]
+    fn status_bar_shows_search_input() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.search = SearchMode::Typing("foo".to_string());
+        let line = status_line(&mut app);
+        assert!(line.starts_with(" SEARCH "), "got: {line:?}");
+        assert!(line.contains("/foo"), "got: {line:?}");
+    }
+
+    #[test]
+    fn status_bar_shows_read_mode_on_email_tab() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_tab(&mut app, "Hello");
+        let line = status_line(&mut app);
+        assert!(line.starts_with(" READ "), "got: {line:?}");
+        assert!(!line.contains("Inbox"), "got: {line:?}");
+    }
+
+    #[test]
+    fn status_bar_shows_filters_and_position() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.threads[0] = ThreadsView::new(make_threads(&["a", "b", "c"]));
+        app.threads[0].toggle_unread();
+        app.threads[0].next_email(1);
+        let line = status_line(&mut app);
+        assert!(line.contains("│ unread"), "got: {line:?}");
+        assert!(line.contains("2/3"), "got: {line:?}");
+    }
+
+    #[test]
+    fn status_bar_shows_sync_error() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        app.sync_error = Some("sync: offline".to_string());
+        let line = status_line(&mut app);
+        assert!(line.contains("✘ sync: offline"), "got: {line:?}");
     }
 }
