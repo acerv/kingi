@@ -262,7 +262,7 @@ impl HelpView {
             ("F", "Flagged-only filter"),
             ("Ctrl+S", "Force sync"),
             ("?", "Help"),
-            ("Q", "Quit"),
+            ("Q", "Quit (waits for pending sends)"),
         ]);
 
         let mut email_keys: Vec<(&str, &str)> = vec![("r / R", "Reply / reply quoted")];

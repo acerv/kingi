@@ -295,7 +295,7 @@ impl App {
             if event::poll(self.poll_timeout())? {
                 match event::read()? {
                     Event::Key(key) if key.kind == event::KeyEventKind::Press => {
-                        if !self.handle_key(key) && !self.request_quit() {
+                        if !self.on_key(key) {
                             break;
                         }
                     }
@@ -383,6 +383,20 @@ impl App {
         true
     }
 
+    /// Handle a key press; returns `false` to quit. Any other key cancels a
+    /// quit deferred by pending sends, so work started meanwhile (such as a
+    /// new draft) is not lost when the sends finish.
+    fn on_key(&mut self, key: KeyEvent) -> bool {
+        if !self.handle_key(key) {
+            return self.request_quit();
+        }
+        if self.quit_requested {
+            self.quit_requested = false;
+            self.notify("Quit cancelled");
+        }
+        true
+    }
+
     /// Handle a quit request: quit right away (returns `false`) unless
     /// messages are still being sent, in which case quitting is deferred
     /// until they finish.
@@ -391,7 +405,7 @@ impl App {
             return false;
         }
         self.quit_requested = true;
-        self.notify("Quitting once sending finishes…");
+        self.notify("Quitting once sending finishes (any key cancels)");
         true
     }
 
@@ -3716,6 +3730,20 @@ mod tests {
             app.status_error.as_deref(),
             Some("SMTP send error: refused")
         );
+    }
+
+    #[test]
+    fn other_key_cancels_deferred_quit() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_compose(&mut app, "To: bob@x.com\nSubject: Hi\n--- body ---\nHello");
+        pending(&mut app, Ok(()));
+        assert!(app.on_key(key(KeyCode::Char('Q'))));
+        assert!(app.quit_requested);
+        // Starting a new draft while waiting must not be lost on quit.
+        assert!(app.on_key(key(KeyCode::Char('C'))));
+        assert!(!app.quit_requested);
+        assert_eq!(app.toast.as_ref().unwrap().message, "Quit cancelled");
+        assert_eq!(app.tabs.len(), 1);
     }
 
     #[test]

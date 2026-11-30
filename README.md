@@ -223,7 +223,7 @@ available for retry.
 | `F`               | Toggle flagged-only filter               |
 | `Ctrl+S`          | Force sync                               |
 | `?`               | Help                                     |
-| `Q`               | Quit                                     |
+| `Q`               | Quit (waits for pending sends)           |
 
 ### Email tab
 
