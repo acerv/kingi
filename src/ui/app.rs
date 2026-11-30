@@ -2444,8 +2444,6 @@ mod tests {
         state: &mut ListState,
         mailboxes: &[config::Mailbox],
         maildirs: &[Maildir],
-        unread_filters: &[bool],
-        flagged_filters: &[bool],
         w: u16,
         h: u16,
     ) -> Vec<String> {
@@ -2455,15 +2453,8 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                draw::draw_sidebar(
-                    frame,
-                    ratatui::layout::Rect::new(0, 0, w, h),
-                    state,
-                    &accounts,
-                    maildirs,
-                    unread_filters,
-                    flagged_filters,
-                );
+                let items = draw::sidebar_items(&accounts, maildirs, &[]);
+                draw::draw_sidebar(frame, ratatui::layout::Rect::new(0, 0, w, h), state, items);
             })
             .unwrap();
         let buf = terminal.backend().buffer().clone();
@@ -2496,7 +2487,7 @@ mod tests {
         let mut state = ListState::default();
         state.select(Some(1));
         let mailboxes = vec![mb("Inbox", "/inbox"), mb("Sent", "/sent")];
-        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &[], &[], &[], 30, 6);
+        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &[], 30, 6);
         let content: String = lines.join("\n");
         assert!(content.contains("default"), "got:\n{}", content);
         assert!(content.contains("Inbox"), "got:\n{}", content);
@@ -2511,7 +2502,7 @@ mod tests {
             mb("Sent", "/sent"),
             mb("Drafts", "/drafts"),
         ];
-        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &[], &[], &[], 30, 6);
+        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &[], 30, 6);
         let content: String = lines.join("\n");
         assert!(content.contains("Inbox"), "got:\n{}", content);
         assert!(content.contains("Sent"), "got:\n{}", content);
@@ -2527,7 +2518,7 @@ mod tests {
         let mailboxes = vec![mb("Inbox", "/mail/inbox")];
         // Maildir with unread emails will show count
         let maildirs = vec![Maildir::default()];
-        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &maildirs, &[], &[], 30, 6);
+        let lines = rendered_sidebar_lines(&mut state, &mailboxes, &maildirs, 30, 6);
         let content: String = lines.join("\n");
         // Default Maildir has no unread, so just label shown
         assert!(content.contains("Inbox"), "got:\n{}", content);

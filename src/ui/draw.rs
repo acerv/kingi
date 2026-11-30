@@ -164,9 +164,13 @@ pub fn mailbox_for_sidebar_row(accounts: &[config::Account], row: usize) -> Opti
 }
 
 pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
+    let items = sidebar_items(&app.config.accounts, &app.maildirs, &app.threads);
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(24), Constraint::Min(0)])
+        .constraints([
+            Constraint::Length(sidebar_width(&items)),
+            Constraint::Min(0),
+        ])
         .split(area);
     app.hit.sidebar = chunks[0];
     let (list_area, preview_area) = if app.show_preview {
@@ -183,17 +187,7 @@ pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &
         &app.config.accounts,
         app.current_mb,
     ));
-    let unread_filters: Vec<bool> = app.threads.iter().map(|tv| tv.is_unread_only()).collect();
-    let flagged_filters: Vec<bool> = app.threads.iter().map(|tv| tv.is_flagged_only()).collect();
-    draw_sidebar(
-        frame,
-        chunks[0],
-        &mut app.sidebar_state,
-        &app.config.accounts,
-        &app.maildirs,
-        &unread_filters,
-        &flagged_filters,
-    );
+    draw_sidebar(frame, chunks[0], &mut app.sidebar_state, items);
 
     if let Some(tv) = app.threads.get_mut(app.current_mb) {
         threads::draw(frame, list_area, tv);
@@ -221,15 +215,26 @@ fn draw_preview(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &m
     }
 }
 
-pub fn draw_sidebar(
-    frame: &mut ratatui::Frame,
-    area: ratatui::layout::Rect,
-    state: &mut ListState,
+/// Sidebar width bounds; within them it fits the widest entry.
+const SIDEBAR_MIN_WIDTH: u16 = 16;
+const SIDEBAR_MAX_WIDTH: u16 = 40;
+
+/// Width fitting the widest sidebar entry plus the selection bar, the
+/// right border and one column of padding.
+fn sidebar_width(items: &[ListItem]) -> u16 {
+    let widest = items.iter().map(ListItem::width).max().unwrap_or(0);
+    (widest as u16)
+        .saturating_add(3)
+        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Build the sidebar entries: one header per account followed by its
+/// mailboxes with unread counts and active filter markers.
+pub fn sidebar_items(
     accounts: &[config::Account],
     maildirs: &[Maildir],
-    unread_filters: &[bool],
-    flagged_filters: &[bool],
-) {
+    threads: &[threads::ThreadsView],
+) -> Vec<ListItem<'static>> {
     let mut items: Vec<ListItem> = Vec::new();
     let mut mb_idx = 0;
 
@@ -255,8 +260,7 @@ pub fn draw_sidebar(
                 .or_else(|| maildirs.iter().find(|md| md.path() == m.path))
                 .map(|md| md.unread_count())
                 .unwrap_or(0);
-            let filter_active = unread_filters.get(i).copied().unwrap_or(false);
-            let flagged_active = flagged_filters.get(i).copied().unwrap_or(false);
+            let tv = threads.get(i);
             let (text, style) = if unread > 0 {
                 (
                     format!(" {} ({})", m.label, unread),
@@ -268,16 +272,24 @@ pub fn draw_sidebar(
                 (format!(" {}", m.label), Style::default())
             };
             let mut spans = vec![Span::styled(text, style)];
-            if filter_active {
+            if tv.is_some_and(|tv| tv.is_unread_only()) {
                 spans.push(Span::styled(" [u]", Style::default().fg(Color::Yellow)));
             }
-            if flagged_active {
+            if tv.is_some_and(|tv| tv.is_flagged_only()) {
                 spans.push(Span::styled(" [f]", Style::default().fg(Color::Red)));
             }
             items.push(ListItem::new(Line::from(spans)));
         }
     }
+    items
+}
 
+pub fn draw_sidebar(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    state: &mut ListState,
+    items: Vec<ListItem<'static>>,
+) {
     if let Some(sel) = state.selected()
         && sel.saturating_sub(1) < state.offset()
     {
@@ -673,6 +685,47 @@ mod tests {
         assert_eq!(mailbox_for_sidebar_row(&accounts, 3), None);
         assert_eq!(mailbox_for_sidebar_row(&accounts, 4), None);
         assert_eq!(mailbox_for_sidebar_row(&accounts, 8), None);
+    }
+
+    #[test]
+    fn sidebar_width_fits_widest_entry_within_bounds() {
+        let items = |labels: &[&str]| -> Vec<ListItem<'static>> {
+            labels
+                .iter()
+                .map(|l| ListItem::new(Line::from(l.to_string())))
+                .collect()
+        };
+        assert_eq!(sidebar_width(&[]), SIDEBAR_MIN_WIDTH);
+        assert_eq!(sidebar_width(&items(&["a", "bb"])), SIDEBAR_MIN_WIDTH);
+        assert_eq!(sidebar_width(&items(&["x", &"y".repeat(20)])), 23);
+        assert_eq!(
+            sidebar_width(&items(&[&"z".repeat(100)])),
+            SIDEBAR_MAX_WIDTH
+        );
+    }
+
+    #[test]
+    fn sidebar_items_include_unread_count_and_filters() {
+        use crate::core::thread::{Email, EmailThread};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let accounts = [account("acct", 1)];
+        let unread = Rc::new(EmailThread {
+            parent: Email::new(
+                "a",
+                None,
+                "",
+                "",
+                None,
+                std::path::PathBuf::from("/mb/new/a"),
+            ),
+            replies: RefCell::new(Vec::new()),
+        });
+        let mut tv = threads::ThreadsView::new(Rc::new(RefCell::new(vec![unread])));
+        tv.toggle_unread();
+        let items = sidebar_items(&accounts, &[], &[tv]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].width(), " acct0 [u]".len());
     }
 
     #[test]
