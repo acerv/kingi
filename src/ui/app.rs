@@ -14,7 +14,10 @@ use crate::ui::terminal;
 use crate::ui::threads::ThreadsView;
 use crate::ui::utils;
 use arboard::Clipboard;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use ratatui::{Terminal, backend::CrosstermBackend, widgets::ListState};
 use std::io;
 use std::sync::mpsc;
@@ -61,6 +64,21 @@ pub(super) fn filter_labels(labels: &[String], filter: Option<&str>) -> Vec<usiz
         .map(|(i, _)| i)
         .collect()
 }
+
+/// Screen areas recorded during the last draw, used to route mouse clicks.
+#[derive(Default)]
+pub(super) struct HitAreas {
+    pub(super) tab_bar: Rect,
+    /// `[start, end)` columns of each tab title, in tab order.
+    pub(super) tabs: Vec<(u16, u16)>,
+    pub(super) sidebar: Rect,
+    pub(super) threads: Rect,
+    /// Area below the tab bar showing the current tab's content.
+    pub(super) content: Rect,
+}
+
+/// Number of rows moved per mouse wheel step.
+const WHEEL_STEP: usize = 3;
 
 /// A short-lived confirmation message shown above the status bar.
 pub(super) struct Toast {
@@ -115,6 +133,7 @@ pub struct App {
     pub(super) help: Option<HelpView>,
     pub(super) status_error: Option<String>,
     pub(super) toast: Option<Toast>,
+    pub(super) hit: HitAreas,
     terminal: Option<Terminal<CrosstermBackend<io::Stdout>>>,
     address_books: Vec<AddressBook>,
     clipboard: Option<Clipboard>,
@@ -129,6 +148,7 @@ impl App {
         let mut address_books = Vec::new();
         let clipboard = Clipboard::new().ok();
 
+        terminal::set_mouse(config.mouse_enabled());
         terminal::enter_terminal()?;
         let backend = CrosstermBackend::new(io::stdout());
         let mut terminal = Terminal::new(backend)?;
@@ -192,6 +212,7 @@ impl App {
             help: None,
             status_error: None,
             toast: None,
+            hit: HitAreas::default(),
             terminal: Some(terminal),
             address_books,
             clipboard,
@@ -225,14 +246,15 @@ impl App {
             terminal.draw(|frame| draw::draw(frame, self))?;
             self.terminal = Some(terminal);
 
-            if event::poll(self.poll_timeout())?
-                && let Event::Key(key) = event::read()?
-            {
-                if key.kind != event::KeyEventKind::Press {
-                    continue;
-                }
-                if !self.handle_key(key) {
-                    break;
+            if event::poll(self.poll_timeout())? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == event::KeyEventKind::Press => {
+                        if !self.handle_key(key) {
+                            break;
+                        }
+                    }
+                    Event::Mouse(mouse) => self.handle_mouse(mouse),
+                    _ => {}
                 }
             }
         }
@@ -355,6 +377,89 @@ impl App {
                 self.pending_sync = None;
                 true
             }
+        }
+    }
+
+    /// Handle a mouse event: clicks select tabs, mailboxes and emails
+    /// (clicking the selected email opens it) and the wheel scrolls.
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let pos = Position::new(mouse.column, mouse.row);
+        let click = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
+        if self.status_error.is_some() {
+            if click {
+                self.status_error = None;
+            }
+            return;
+        }
+        let modal = self.help.is_some()
+            || matches!(self.move_mode, MoveMode::Active { .. })
+            || matches!(self.send_mode, SendMode::Active { .. })
+            || matches!(self.search, SearchMode::Typing(_))
+            || matches!(self.sender_search, SearchMode::Typing(_));
+        if modal {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.mouse_scroll(pos, true),
+            MouseEventKind::ScrollUp => self.mouse_scroll(pos, false),
+            _ if click => self.mouse_click(pos),
+            _ => {}
+        }
+    }
+
+    fn mouse_scroll(&mut self, pos: Position, down: bool) {
+        if self.current_tab == 0 {
+            if self.hit.sidebar.contains(pos) {
+                if down {
+                    self.next_mailbox();
+                } else {
+                    self.prev_mailbox();
+                }
+            } else if self.hit.threads.contains(pos)
+                && let Some(tv) = self.threads.get_mut(self.current_mb)
+            {
+                if down {
+                    tv.next_email(WHEEL_STEP);
+                } else {
+                    tv.prev_email(WHEEL_STEP);
+                }
+            }
+        } else if self.hit.content.contains(pos)
+            && let Some(Tab::Email(ev, _)) = self.tabs.get_mut(self.current_tab - 1)
+        {
+            if down {
+                ev.scroll_down(WHEEL_STEP as u16);
+            } else {
+                ev.scroll_up(WHEEL_STEP as u16);
+            }
+        }
+    }
+
+    fn mouse_click(&mut self, pos: Position) {
+        if self.hit.tab_bar.contains(pos) {
+            if let Some(i) = self
+                .hit
+                .tabs
+                .iter()
+                .position(|&(start, end)| (start..end).contains(&pos.x))
+            {
+                self.current_tab = i;
+            }
+            return;
+        }
+        if self.current_tab != 0 {
+            return;
+        }
+        if self.hit.sidebar.contains(pos) {
+            let row = self.sidebar_state.offset() + (pos.y - self.hit.sidebar.y) as usize;
+            if let Some(mb) = draw::mailbox_for_sidebar_row(&self.config.accounts, row) {
+                self.current_mb = mb;
+            }
+        } else if self.hit.threads.contains(pos)
+            && let Some(tv) = self.threads.get_mut(self.current_mb)
+            && tv.click_row((pos.y - self.hit.threads.y) as usize)
+        {
+            self.open_selected_email();
         }
     }
 
@@ -1741,6 +1846,7 @@ mod tests {
             sync: None,
             gpg: None,
             status: None,
+            ui: None,
             accounts,
         }
     }
@@ -1771,6 +1877,7 @@ mod tests {
             sync: None,
             gpg: None,
             status: None,
+            ui: None,
             accounts,
         };
 
@@ -1795,6 +1902,7 @@ mod tests {
             help: None,
             status_error: None,
             toast: None,
+            hit: HitAreas::default(),
             terminal: None,
             address_books,
             clipboard: Clipboard::new().ok(),
@@ -3113,5 +3221,94 @@ mod tests {
         for d in &dirs {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    // ── mouse ────────────────────────────────────────────────────────────────
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn click(column: u16, row: u16) -> MouseEvent {
+        mouse(MouseEventKind::Down(MouseButton::Left), column, row)
+    }
+
+    #[test]
+    fn mouse_click_switches_tab() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox")]);
+        push_tab(&mut app, "Hello");
+        app.current_tab = 0;
+        render_screen(&mut app, 100, 10);
+        let (start, _) = app.hit.tabs[1];
+        app.handle_mouse(click(start + 1, 0));
+        assert_eq!(app.current_tab, 1);
+        render_screen(&mut app, 100, 10);
+        app.handle_mouse(click(1, 0));
+        assert_eq!(app.current_tab, 0);
+    }
+
+    #[test]
+    fn mouse_click_selects_mailbox() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox"), mb("Archive", "/archive")]);
+        render_screen(&mut app, 100, 10);
+        // Sidebar rows: account header, then "Inbox", then "Archive".
+        let y = app.hit.sidebar.y + 2;
+        app.handle_mouse(click(2, y));
+        assert_eq!(app.current_mb, 1);
+    }
+
+    #[test]
+    fn mouse_click_selects_then_opens_email() {
+        let dir = make_maildir_dir();
+        write_test_email(&dir, "a:2,S");
+        write_test_email(&dir, "b:2,S");
+        let mut app = make_app_with_dirs(&[&dir]);
+        render_screen(&mut app, 100, 10);
+        let x = app.hit.threads.x + 5;
+        let y = app.hit.threads.y + 1;
+        app.handle_mouse(click(x, y));
+        assert_eq!(app.threads[0].position(), Some((2, 2)));
+        assert!(app.tabs.is_empty());
+        app.handle_mouse(click(x, y));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.current_tab, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mouse_wheel_moves_selection_and_mailbox() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox"), mb("Archive", "/archive")]);
+        app.threads[0] = ThreadsView::new(make_threads(&["a", "b", "c", "d", "e"]));
+        render_screen(&mut app, 100, 10);
+        let t = app.hit.threads;
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, t.x + 1, t.y));
+        assert_eq!(app.threads[0].position(), Some((1 + WHEEL_STEP, 5)));
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, t.x + 1, t.y));
+        assert_eq!(app.threads[0].position(), Some((1, 5)));
+
+        let s = app.hit.sidebar;
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, s.x, s.y));
+        assert_eq!(app.current_mb, 1);
+    }
+
+    #[test]
+    fn mouse_ignored_while_popup_open_and_dismisses_error() {
+        let mut app = make_app(vec![mb("Inbox", "/inbox"), mb("Archive", "/archive")]);
+        render_screen(&mut app, 100, 10);
+        let y = app.hit.sidebar.y + 2;
+        app.help = Some(HelpView::new());
+        app.handle_mouse(click(2, y));
+        assert_eq!(app.current_mb, 0);
+        app.help = None;
+
+        app.status_error = Some("boom".to_string());
+        app.handle_mouse(click(2, y));
+        assert!(app.status_error.is_none());
+        assert_eq!(app.current_mb, 0, "dismissing click must not act");
     }
 }

@@ -53,6 +53,16 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let titles: Vec<Line> = std::iter::once(Line::from(" ≡ Kingi "))
         .chain(app.tabs.iter().map(tab_title))
         .collect();
+    // Titles are drawn back to back (no divider or padding).
+    app.hit.tab_bar = chunks[0];
+    app.hit.content = chunks[1];
+    app.hit.tabs.clear();
+    let mut x = chunks[0].x;
+    for t in &titles {
+        let w = t.width() as u16;
+        app.hit.tabs.push((x, x.saturating_add(w)));
+        x = x.saturating_add(w);
+    }
     let tab_bar = Tabs::new(titles)
         .select(app.current_tab)
         .style(Style::default().bg(utils::BAR_BG).fg(Color::Gray))
@@ -132,11 +142,34 @@ pub fn sidebar_row_for_mailbox(accounts: &[config::Account], target_mb: usize) -
     None
 }
 
+/// Inverse of `sidebar_row_for_mailbox`: the mailbox index shown at `row`,
+/// or `None` for account headers and blank separator rows.
+pub fn mailbox_for_sidebar_row(accounts: &[config::Account], row: usize) -> Option<usize> {
+    let mut mb_idx = 0;
+    let mut current = 0;
+    for acct in accounts.iter().filter(|a| !a.mailboxes.is_empty()) {
+        if current > 0 {
+            current += 1; // blank separator
+        }
+        current += 1; // account header
+        for _ in &acct.mailboxes {
+            if current == row {
+                return Some(mb_idx);
+            }
+            mb_idx += 1;
+            current += 1;
+        }
+    }
+    None
+}
+
 pub fn draw_main(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(24), Constraint::Min(0)])
         .split(area);
+    app.hit.sidebar = chunks[0];
+    app.hit.threads = chunks[1];
 
     app.sidebar_state.select(sidebar_row_for_mailbox(
         &app.config.accounts,
@@ -575,6 +608,42 @@ mod tests {
         assert_eq!(spinner_frame(99), SPINNER[0]);
         assert_eq!(spinner_frame(100), SPINNER[1]);
         assert_eq!(spinner_frame(1000), SPINNER[0]);
+    }
+
+    fn account(name: &str, n: usize) -> config::Account {
+        config::Account {
+            name: name.to_string(),
+            dir: std::path::PathBuf::new(),
+            mailboxes: (0..n)
+                .map(|i| config::Mailbox {
+                    label: format!("{name}{i}"),
+                    path: String::new(),
+                    markers: false,
+                    notifications: false,
+                })
+                .collect(),
+            smtp: config::Smtp {
+                host: String::new(),
+                port: 0,
+                username: String::new(),
+                name: None,
+                password: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn sidebar_row_mapping_round_trips() {
+        let accounts = [account("a", 2), account("empty", 0), account("b", 3)];
+        for mb in 0..5 {
+            let row = sidebar_row_for_mailbox(&accounts, mb).unwrap();
+            assert_eq!(mailbox_for_sidebar_row(&accounts, row), Some(mb));
+        }
+        // Rows: 0 "a", 1-2 mailboxes, 3 blank, 4 "b", 5-7 mailboxes.
+        assert_eq!(mailbox_for_sidebar_row(&accounts, 0), None);
+        assert_eq!(mailbox_for_sidebar_row(&accounts, 3), None);
+        assert_eq!(mailbox_for_sidebar_row(&accounts, 4), None);
+        assert_eq!(mailbox_for_sidebar_row(&accounts, 8), None);
     }
 
     #[test]

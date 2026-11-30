@@ -237,6 +237,18 @@ impl ThreadsView {
         }
     }
 
+    /// Select the row at `row` lines below the top of the last drawn view.
+    /// Returns `true` when that row was already selected.
+    pub fn click_row(&mut self, row: usize) -> bool {
+        let idx = self.state.offset() + row;
+        if idx >= self.rows.len() {
+            return false;
+        }
+        let was_selected = self.state.selected() == Some(idx);
+        self.state.select(Some(idx));
+        was_selected
+    }
+
     /// Return the 1-based selected row and the number of visible rows.
     pub fn position(&self) -> Option<(usize, usize)> {
         self.state.selected().map(|i| (i + 1, self.rows.len()))

@@ -31,6 +31,7 @@ cargo install --path .
 - GPG decryption and signature verification (PGP/MIME and inline PGP)
 - List received attachments and save them to disk
 - Send file attachments with filesystem path completion
+- Optional mouse support: click tabs, mailboxes and emails, scroll with the wheel
 
 ## Configuration
 
@@ -91,6 +92,21 @@ merged_markers = [
 
 A plain-text `~/.config/kingi/accounts/<account>/signature` file, if present,
 is appended to every draft.
+
+### Mouse
+
+Mouse support is off by default, because capturing the mouse disables the
+terminal's own text selection (most terminals still select with
+`Shift`+drag). To enable it, add to the global `config.toml`:
+
+```toml
+[ui]
+mouse = true
+```
+
+Clicking a tab or mailbox switches to it, clicking an email selects it and
+clicking the selected email opens it. The wheel moves the selection in the
+thread list, switches mailboxes over the sidebar and scrolls email bodies.
 
 ### Quick replies
 

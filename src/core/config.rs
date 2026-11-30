@@ -58,6 +58,14 @@ pub struct Status {
     pub merged_markers: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct Ui {
+    /// Capture the mouse for clicks and wheel scrolling. Off by default,
+    /// since capturing disables the terminal's own text selection.
+    #[serde(default)]
+    pub mouse: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct AccountFile {
     #[serde(rename = "mailbox")]
@@ -111,6 +119,7 @@ pub struct Config {
     pub sync: Option<Sync>,
     pub gpg: Option<Gpg>,
     pub status: Option<Status>,
+    pub ui: Option<Ui>,
     #[serde(skip)]
     pub accounts: Vec<Account>,
 }
@@ -126,6 +135,9 @@ const DEFAULT_GLOBAL_CONFIG: &str = "\
 
 # [status]
 # merged_markers = []
+
+# [ui]
+# mouse = false
 ";
 
 const DEFAULT_ACCOUNT_CONFIG: &str = "\
@@ -247,6 +259,11 @@ impl Config {
             .as_ref()
             .and_then(|g| g.binary.as_deref())
             .unwrap_or("gpg")
+    }
+
+    /// Return whether mouse support is enabled.
+    pub fn mouse_enabled(&self) -> bool {
+        self.ui.as_ref().is_some_and(|u| u.mouse)
     }
 
     /// Return custom merged-patch regex markers, if configured.
@@ -550,6 +567,22 @@ password = "pass"
     fn is_drafts_does_not_match_other_labels() {
         assert!(!mb("Inbox").is_drafts());
         assert!(!mb("Sent").is_drafts());
+    }
+
+    // ── ui ───────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn mouse_disabled_by_default() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.mouse_enabled());
+        let cfg: Config = toml::from_str("[ui]").unwrap();
+        assert!(!cfg.mouse_enabled());
+    }
+
+    #[test]
+    fn mouse_enabled_from_ui_section() {
+        let cfg: Config = toml::from_str("[ui]\nmouse = true").unwrap();
+        assert!(cfg.mouse_enabled());
     }
 
     // ── Mailbox::is_trash ─────────────────────────────────────────────────────
